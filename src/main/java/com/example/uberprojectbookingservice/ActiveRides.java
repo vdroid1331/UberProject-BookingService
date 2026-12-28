@@ -5,18 +5,23 @@ import org.springframework.stereotype.Component;
 
 import java.util.Optional;
 
-/** Drivers who are on a ride. The primary key allows each driver only one. */
+/** Riders and drivers who are on a ride. The primary keys allow each of them only one. */
 @Component
-class ActiveDrivers {
+class ActiveRides {
 
     private final JdbcClient db;
 
-    ActiveDrivers(JdbcClient db) {
+    ActiveRides(JdbcClient db) {
         this.db = db;
     }
 
+    /** Returns false if the rider already has a ride. */
+    boolean claimRider(Long riderId, Long bookingId) {
+        return db.sql("insert ignore into active_rider (rider_id, booking_id) values (?, ?)").params(riderId, bookingId).update() == 1;
+    }
+
     /** Returns false if the driver already has a ride. */
-    boolean claim(Long driverId, Long bookingId) {
+    boolean claimDriver(Long driverId, Long bookingId) {
         return db.sql("insert ignore into active_driver (driver_id, booking_id) values (?, ?)").params(driverId, bookingId).update() == 1;
     }
 
@@ -30,5 +35,6 @@ class ActiveDrivers {
 
     void release(Long bookingId) {
         db.sql("delete from active_driver where booking_id = ?").param(bookingId).update();
+        db.sql("delete from active_rider where booking_id = ?").param(bookingId).update();
     }
 }

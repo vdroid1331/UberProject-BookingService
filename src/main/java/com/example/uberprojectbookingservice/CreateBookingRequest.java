@@ -1,13 +1,8 @@
 package com.example.uberprojectbookingservice;
 
-import com.example.contracts.CarType;
-import com.example.contracts.GeoPoint;
-import jakarta.validation.Valid;
+import com.example.contracts.PaymentMethod;
 import jakarta.validation.constraints.NotNull;
 
-/** {@code carType} is optional. */
-public record CreateBookingRequest(
-        @NotNull @Valid GeoPoint startLocation,
-        @NotNull @Valid GeoPoint endLocation,
-        CarType carType) {
+/** The places, car type and price come from the quote. */
+public record CreateBookingRequest(@NotNull Long quoteId, @NotNull PaymentMethod paymentMethod) {
 }

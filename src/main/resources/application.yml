@@ -46,3 +46,11 @@ matching:
   offer-time: 15s
   # One attempt per value, each time further away
   radius-km: 5,10,15
+
+cancellation:
+  # Free for the rider until this long after a driver was assigned
+  free-time: 2m
+  fee-paise: 3000
+  arrived-fee-paise: 5000
+  # A driver who waited this long at the pickup can cancel, and the rider pays the fee
+  no-show-time: 5m

@@ -1,7 +1,10 @@
 package com.example.uberprojectbookingservice;
 
 import com.example.contracts.BookingStatus;
+import com.example.contracts.PaymentStatus;
 import jakarta.persistence.LockModeType;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Slice;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
@@ -28,7 +31,7 @@ public interface BookingRepository extends JpaRepository<Booking, Long> {
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("""
             update Booking b
-            set b.status = com.example.contracts.BookingStatus.DRIVER_ASSIGNED, b.driverId = :driverId, b.matchDeadline = null,
+            set b.status = com.example.contracts.BookingStatus.DRIVER_ASSIGNED, b.driverId = :driverId, b.assignedAt = :now, b.matchDeadline = null,
                 b.revision = b.revision + 1, b.updatedAt = :now
             where b.id = :id and b.status = com.example.contracts.BookingStatus.REQUESTED""")
     int assignDriver(Long id, Long driverId, Instant now);
@@ -56,6 +59,15 @@ public interface BookingRepository extends JpaRepository<Booking, Long> {
             select b from Booking b
             where b.status = com.example.contracts.BookingStatus.REQUESTED and b.matchDeadline <= :now order by b.matchDeadline limit 100""")
     List<Booking> findOverdue(Instant now);
+
+    boolean existsByRiderIdAndPaymentStatusIn(Long riderId, List<PaymentStatus> statuses);
+
+    Slice<Booking> findByRiderId(Long riderId, Pageable page);
+
+    Slice<Booking> findByDriverId(Long driverId, Pageable page);
+
+    @Query("select b from Booking b")
+    Slice<Booking> findAllSlices(Pageable page);
 
     Optional<Booking> findFirstByRiderIdAndStatusInOrderByIdDesc(Long riderId, List<BookingStatus> statuses);
 

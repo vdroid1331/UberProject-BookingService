@@ -3,17 +3,23 @@ package com.example.uberprojectbookingservice;
 import com.example.contracts.BookingStatus;
 import com.example.contracts.CarType;
 import com.example.contracts.GeoPoint;
+import com.example.contracts.PaymentMethod;
+import com.example.contracts.PaymentReason;
+import com.example.contracts.PaymentRequested;
+import com.example.contracts.PaymentStatus;
+import com.example.contracts.PaymentStatusChanged;
 import com.example.contracts.RideAnswered;
 import com.example.contracts.RideCandidates;
 import com.example.contracts.RideOffersChanged;
 import com.example.contracts.RideRequested;
 import com.example.contracts.RideStatusChanged;
+import com.example.contracts.Route;
 import com.example.contracts.Topics;
 import com.example.kafkasupport.EventSender;
 import com.example.websupport.ServiceUnavailableException;
 import com.jayway.jsonpath.JsonPath;
-import org.awaitility.Awaitility;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -35,8 +41,11 @@ import org.springframework.test.web.servlet.request.RequestPostProcessor;
 import org.springframework.web.client.HttpClientErrorException;
 
 import java.time.Duration;
+import java.time.Instant;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicLong;
@@ -44,6 +53,7 @@ import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
@@ -75,6 +85,11 @@ class BookingApiTest {
             events.add(event);
         }
 
+        @KafkaListener(topics = Topics.PAYMENT_REQUESTED, groupId = "test")
+        void onPaymentRequested(PaymentRequested event) {
+            events.add(event);
+        }
+
         @KafkaListener(topics = Topics.RIDE_ACCEPTED + Topics.DEAD_LETTER, groupId = "test")
         void onDeadLetter(ConsumerRecord<String, String> message) {
             events.add(message.value());
@@ -90,7 +105,7 @@ class BookingApiTest {
         }
     }
 
-    private static final AtomicLong DRIVERS = new AtomicLong(1000);
+    private static final AtomicLong IDS = new AtomicLong(1000);
 
     @Autowired
     private MockMvcTester mvc;
@@ -106,6 +121,8 @@ class BookingApiTest {
     private JdbcClient db;
     @MockitoBean
     private EntityClient entityClient;
+    @MockitoBean
+    private LocationClient locationClient;
 
     private static RequestPostProcessor as(String subject, String... authorities) {
         return jwt().jwt(token -> token.subject(subject)).authorities(AuthorityUtils.createAuthorityList(authorities));
@@ -119,23 +136,53 @@ class BookingApiTest {
     }
 
     private static List<Long> newDrivers(int count) {
-        return Stream.generate(DRIVERS::incrementAndGet).limit(count).toList();
+        return Stream.generate(IDS::incrementAndGet).limit(count).toList();
     }
 
-    private MvcTestResult book() {
-        return mvc.post().uri("/api/v1/booking").with(as("7", "ROLE_RIDER")).contentType(MediaType.APPLICATION_JSON).content("""
-                {"startLocation":{"latitude":28.6,"longitude":77.2},"carType":"SUV",
-                 "endLocation":{"latitude":28.7,"longitude":77.3}}""").exchange();
+    @BeforeEach
+    void thirteenKilometresInHalfAnHour() {
+        when(locationClient.route(any())).thenReturn(new Route(13_000, 1_800, false));
     }
+
+    private static RequestPostProcessor rider(long id) {
+        return as(String.valueOf(id), "ROLE_RIDER");
+    }
+
+    private MvcTestResult post(RequestPostProcessor who, String path, String body) {
+        return mvc.post().uri("/api/v1/booking" + path).with(who).contentType(MediaType.APPLICATION_JSON).content(body).exchange();
+    }
+
+    /** For a trip in Delhi. */
+    private Integer quote(long rider, CarType carType) throws Exception {
+        MvcTestResult result = post(rider(rider), "/quotes", """
+                {"startLocation":{"latitude":28.6,"longitude":77.2},"endLocation":{"latitude":28.7,"longitude":77.3}}""");
+        assertThat(result).hasStatusOk();
+        return JsonPath.<List<Integer>>read(result.getResponse().getContentAsString(), "$[?(@.carType=='" + carType + "')].quoteId").getFirst();
+    }
+
+    private MvcTestResult book(long rider, PaymentMethod method) throws Exception {
+        return post(rider(rider), "", "{\"quoteId\":" + quote(rider, CarType.SUV) + ",\"paymentMethod\":\"" + method + "\"}");
+    }
+
+    /** Every test has its own rider, because a rider can only have one ride. */
+    private final long rider = IDS.incrementAndGet();
 
     private Long bookingId() throws Exception {
-        MvcTestResult result = book();
+        return bookingId(rider);
+    }
+
+    private Long bookingId(long rider) throws Exception {
+        MvcTestResult result = book(rider, PaymentMethod.ONLINE);
         assertThat(result).hasStatus(201).bodyJson().extractingPath("$.bookingStatus").isEqualTo("REQUESTED");
         return JsonPath.<Number>read(result.getResponse().getContentAsString(), "$.bookingId").longValue();
     }
 
     private Long offeredTo(List<Long> drivers) throws Exception {
-        Long id = bookingId();
+        return offeredTo(rider, drivers);
+    }
+
+    private Long offeredTo(long rider, List<Long> drivers) throws Exception {
+        Long id = bookingId(rider);
         kafka.send(RideCandidates.of(id, 1, drivers));
         assertThat(sent.await(RideOffersChanged.class, e -> e.bookingId().equals(id)).driverIds()).isEqualTo(drivers);
         return id;
@@ -164,7 +211,7 @@ class BookingApiTest {
         assertThat(request.radiusKm()).isEqualTo(5);
         assertThat(request.carType()).isEqualTo(CarType.SUV);
         assertThat(request.pickup()).isEqualTo(new GeoPoint(28.6, 77.2));
-        assertThat(awaitStatus(id, BookingStatus.REQUESTED).riderId()).isEqualTo(7L);
+        assertThat(awaitStatus(id, BookingStatus.REQUESTED).riderId()).isEqualTo(rider);
     }
 
     @Test
@@ -187,7 +234,7 @@ class BookingApiTest {
     void aDriverWhoAcceptsTwoRidesAtOnceGetsOne() throws Exception {
         Long driver = newDrivers(1).getFirst();
         Long first = offeredTo(List.of(driver));
-        Long second = offeredTo(List.of(driver));
+        Long second = offeredTo(IDS.incrementAndGet(), List.of(driver));
         kafka.send(RideAnswered.of(true, first, driver));
         kafka.send(RideAnswered.of(true, second, driver));
         Long got = sent.await(RideStatusChanged.class, e -> driver.equals(e.driverId())).bookingId();
@@ -262,43 +309,178 @@ class BookingApiTest {
         assertThat(sent.await(String.class, "{broken"::equals)).isNotNull();
     }
 
+    private MvcTestResult start(Long id, Long driver, String code) {
+        return mvc.put().uri("/api/v1/booking/{id}/status", id).with(as(driver.toString(), "ROLE_DRIVER")).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"status\":\"IN_RIDE\",\"startCode\":\"" + code + "\"}").exchange();
+    }
+
+    private String startCode(Long id) throws Exception {
+        return JsonPath.read(read(id, String.valueOf(rider), "ROLE_RIDER").getResponse().getContentAsString(), "$.startCode");
+    }
+
+    private MvcTestResult cancel(Long id, RequestPostProcessor who, CancelReason reason) {
+        return post(who, "/" + id + "/cancel", "{\"reason\":\"" + reason + "\"}");
+    }
+
+    private void paid(Long id, Long driver, PaymentStatus status) {
+        kafka.send(PaymentStatusChanged.of(id, rider, driver, status, 100, 0));
+        Awaitility.await().until(() -> db.sql("select payment_status from booking where id = ?").param(id).query(String.class).single().equals(status.name()));
+    }
+
     @Test
-    void aRideGoesStepByStepAndThenFreesTheDriver() throws Exception {
+    void aRideGoesStepByStepToAReceipt() throws Exception {
         Long driver = newDrivers(1).getFirst();
         Long id = assignedTo(driver);
         RequestPostProcessor asDriver = as(driver.toString(), "ROLE_DRIVER");
         assertThat(mvc.get().uri("/api/v1/booking/current").with(asDriver)).hasStatusOk().bodyJson().extractingPath("$.bookingId").isEqualTo(id.intValue());
         assertThat(change(id, asDriver, BookingStatus.COMPLETED)).hasStatus(409);
-        assertThat(change(id, as("7", "ROLE_RIDER"), BookingStatus.CAB_ARRIVED)).hasStatus(409);
-        assertThat(change(id, as("8", "ROLE_RIDER"), BookingStatus.CANCELLED)).hasStatus(404);
+        assertThat(change(id, asDriver, BookingStatus.CANCELLED)).hasStatus(409); // needs a reason
+        assertThat(change(id, rider(rider), BookingStatus.CAB_ARRIVED)).hasStatus(409);
+        assertThat(change(id, rider(8), BookingStatus.CAB_ARRIVED)).hasStatus(404);
+        assertThat(mvc.get().uri("/api/v1/booking/{id}/receipt", id).with(asDriver)).hasStatus(409);
         assertThat(change(id, asDriver, BookingStatus.CAB_ARRIVED)).hasStatusOk();
-        assertThat(change(id, asDriver, BookingStatus.IN_RIDE)).hasStatusOk();
-        assertThat(change(id, as("7", "ROLE_RIDER"), BookingStatus.CANCELLED)).hasStatus(409);
+        assertThat(start(id, driver, startCode(id))).hasStatusOk();
+        assertThat(cancel(id, rider(rider), CancelReason.CHANGED_PLANS)).hasStatus(409);
         assertThat(change(id, asDriver, BookingStatus.COMPLETED)).hasStatusOk().bodyJson().extractingPath("$.revision").isEqualTo(5);
         assertThat(mvc.get().uri("/api/v1/booking/current").with(asDriver)).hasStatus(204);
         awaitStatus(id, BookingStatus.COMPLETED);
         assertThat(sent.all(RideStatusChanged.class, e -> e.bookingId().equals(id)).map(RideStatusChanged::revision)).containsExactly(1, 2, 3, 4, 5);
-        assignedTo(driver); // free for the next ride
+
+        // Delhi, SUV: 66.00 + 13 km x 18.70 + 30 min x 1.87 = 365.20, rounded up to whole rupees
+        PaymentRequested payment = sent.await(PaymentRequested.class, e -> e.bookingId().equals(id));
+        assertThat(payment.amountPaise()).isEqualTo(36_600);
+        assertThat(payment.reason()).isEqualTo(PaymentReason.RIDE);
+        assertThat(mvc.get().uri("/api/v1/booking/{id}/receipt", id).with(rider(rider))).hasStatusOk().bodyJson().isLenientlyEqualTo("""
+                {"duePaise":36600,"paymentStatus":"PENDING","fare":{"city":"Delhi","basePaise":6600,"distancePaise":24310,"timePaise":5610,
+                 "adjustmentPaise":80,"totalPaise":36600},"history":[{"status":"REQUESTED","changedBy":"RIDER"},{"status":"DRIVER_ASSIGNED","changedBy":"DRIVER"},
+                 {"status":"CAB_ARRIVED"},{"status":"IN_RIDE"},{"status":"COMPLETED"}]}""");
+        assertThat(mvc.get().uri("/api/v1/booking/{id}/receipt", id).with(rider(8))).hasStatus(404);
+        String receipt = mvc.get().uri("/api/v1/booking/{id}/receipt", id).with(rider(rider)).exchange().getResponse().getContentAsString();
+        for (String time : List.of("$.startedAt", "$.endedAt", "$.history[4].createdAt")) {
+            assertThat(Instant.parse(JsonPath.<String>read(receipt, time))).as(time).isBetween(Instant.now().minusSeconds(60), Instant.now());
+        }
     }
 
     @Test
-    void cancellingClosesTheOffers() throws Exception {
+    void onlyTheRiderSeesTheStartCodeAndItCannotBeGuessed() throws Exception {
+        Long driver = newDrivers(1).getFirst();
+        Long id = assignedTo(driver);
+        assertThat(startCode(id)).matches("\\d{4}");
+        for (MvcTestResult other : List.of(read(id, driver.toString(), "ROLE_DRIVER"), read(id, "900", "ride:view"), read(id, "service:x", "ROLE_SERVICE"))) {
+            assertThat(other).hasStatusOk().bodyJson().extractingPath("$.startCode").isNull();
+        }
+        change(id, as(driver.toString(), "ROLE_DRIVER"), BookingStatus.CAB_ARRIVED);
+        String code = startCode(id);
+        String wrong = code.equals("0000") ? "1111" : "0000";
+        for (int i = 0; i < 5; i++) {
+            assertThat(start(id, driver, wrong)).hasStatus(422);
+        }
+        assertThat(start(id, driver, code)).hasStatus(429); // even the right one has to wait now
+        db.sql("update booking set start_code_locked_until = utc_timestamp(6) where id = ?").param(id).update();
+        assertThat(start(id, driver, code)).hasStatusOk();
+    }
+
+    @Test
+    void aRiderHasOneRideAndPaysBeforeTheNext() throws Exception {
+        Long driver = newDrivers(1).getFirst();
+        Long id = assignedTo(driver);
+        assertThat(book(rider, PaymentMethod.CASH)).hasStatus(409);
+        change(id, as(driver.toString(), "ROLE_DRIVER"), BookingStatus.CAB_ARRIVED);
+        start(id, driver, startCode(id));
+        change(id, as(driver.toString(), "ROLE_DRIVER"), BookingStatus.COMPLETED);
+        assertThat(book(rider, PaymentMethod.CASH)).hasStatus(409).bodyJson().extractingPath("$.detail").asString().contains("pay");
+        paid(id, driver, PaymentStatus.FAILED);
+        assertThat(book(rider, PaymentMethod.CASH)).hasStatus(409);
+        paid(id, driver, PaymentStatus.PAID);
+        assertThat(book(rider, PaymentMethod.CASH)).hasStatus(201);
+        assertThat(mvc.get().uri("/api/v1/booking?size=1").with(rider(rider))).hasStatusOk().bodyJson().isLenientlyEqualTo("{\"items\":[{\"bookingStatus\":\"REQUESTED\"}],\"page\":0,\"more\":true}");
+        assertThat(mvc.get().uri("/api/v1/booking?size=1&page=1").with(rider(rider))).bodyJson().isLenientlyEqualTo("{\"items\":[{\"bookingId\":" + id + "}],\"more\":false}");
+        assertThat(mvc.get().uri("/api/v1/booking").with(as(driver.toString(), "ROLE_DRIVER"))).bodyJson().extractingPath("$.items.length()").isEqualTo(1);
+        assertThat(mvc.get().uri("/api/v1/booking?size=1000").with(rider(rider))).hasStatus(400);
+    }
+
+    @Test
+    void doubleTappingBookGivesOneRide() throws Exception {
+        String body = "{\"quoteId\":" + quote(rider, CarType.SUV) + ",\"paymentMethod\":\"CASH\"}";
+        try (var pool = Executors.newFixedThreadPool(4)) {
+            List<Integer> statuses = pool.invokeAll(Collections.<Callable<Integer>>nCopies(4, () -> post(rider(rider), "", body).getResponse().getStatus()))
+                    .stream().map(f -> f.resultNow()).toList();
+            assertThat(statuses).containsOnlyOnce(201).filteredOn(s -> s == 409).hasSize(3);
+        }
+    }
+
+    @Test
+    void aPriceBelongsToOneRiderAndExpires() throws Exception {
+        Integer quote = quote(rider, CarType.HATCHBACK);
+        String body = "{\"quoteId\":" + quote + ",\"paymentMethod\":\"ONLINE\",\"farePaise\":1}";
+        assertThat(post(rider(IDS.incrementAndGet()), "", body)).hasStatus(422);
+        db.sql("update fare_quote set expires_at = utc_timestamp(6) - interval 1 minute where id = ?").param(quote).update();
+        assertThat(post(rider(rider), "", body)).hasStatus(422);
+        when(locationClient.route(any())).thenReturn(new Route(900_000, 40_000, false));
+        assertThat(post(rider(rider), "/quotes", """
+                {"startLocation":{"latitude":28.6,"longitude":77.2},"endLocation":{"latitude":28.7,"longitude":77.3}}""")).hasStatus(422);
+    }
+
+    @Test
+    void shortTripsCostTheMinimumAndTheCitySetsThePrice() throws Exception {
+        when(locationClient.route(any())).thenReturn(new Route(500, 60, true));
+        assertThat(post(rider(rider), "/quotes", """
+                {"startLocation":{"latitude":19.07,"longitude":72.87},"endLocation":{"latitude":19.075,"longitude":72.87}}""")).bodyJson()
+                .isLenientlyEqualTo("[{\"carType\":\"HATCHBACK\",\"fare\":{\"city\":\"Mumbai\",\"totalPaise\":7500}},{\"carType\":\"SEDAN\"},{\"carType\":\"COMPACT_SUV\"},{\"carType\":\"SUV\"},{\"carType\":\"XL\"}]");
+        assertThat(post(rider(rider), "/quotes", """
+                {"startLocation":{"latitude":50.0,"longitude":10.0},"endLocation":{"latitude":50.01,"longitude":10.0}}""")).bodyJson()
+                .extractingPath("$[0].fare.city").isEqualTo("Elsewhere");
+    }
+
+    @Test
+    void cancellingEarlyIsFreeAndClosesTheOffers() throws Exception {
         List<Long> drivers = newDrivers(2);
         Long id = offeredTo(drivers);
-        assertThat(change(id, as("7", "ROLE_RIDER"), BookingStatus.CANCELLED)).hasStatusOk();
+        assertThat(cancel(id, rider(rider), CancelReason.CAR_PROBLEM)).hasStatus(422); // a driver's reason
+        assertThat(cancel(id, rider(8), CancelReason.CHANGED_PLANS)).hasStatus(404);
+        assertThat(cancel(id, rider(rider), CancelReason.CHANGED_PLANS)).hasStatusOk().bodyJson().extractingPath("$.cancellationFeePaise").isEqualTo(0);
         assertThat(sent.await(RideOffersChanged.class, e -> e.bookingId().equals(id) && !e.open()).driverIds()).isEqualTo(drivers);
         kafka.send(RideAnswered.of(true, id, drivers.getFirst()));
         assertThat(sent.await(RideOffersChanged.class, e -> e.bookingId().equals(id) && e.driverIds().size() == 1).open()).isFalse();
-        assertThat(change(id, as("7", "ROLE_RIDER"), BookingStatus.CANCELLED)).hasStatus(409);
+        assertThat(cancel(id, rider(rider), CancelReason.CHANGED_PLANS)).hasStatus(409);
+        assertThat(book(rider, PaymentMethod.ONLINE)).hasStatus(201); // free to book again
     }
 
     @Test
-    void rejectsAnUnknownRiderAndSaysSoWhenTheEntityServiceIsDown() {
-        when(entityClient.rider(7L)).thenThrow(HttpClientErrorException.create(HttpStatus.NOT_FOUND, "", null, null, null));
-        assertThat(book()).hasStatus(422);
+    void cancellingLateCostsAFee() throws Exception {
+        Long id = assignedTo(newDrivers(1).getFirst());
+        Thread.sleep(1100); // the free time in tests is one second
+        assertThat(mvc.get().uri("/api/v1/booking/{id}/cancellation-fee", id).with(rider(rider))).bodyJson().extractingPath("$.feePaise").isEqualTo(3000);
+        assertThat(cancel(id, rider(rider), CancelReason.WAIT_TOO_LONG)).hasStatusOk().bodyJson().extractingPath("$.paymentStatus").isEqualTo("PENDING");
+        PaymentRequested payment = sent.await(PaymentRequested.class, e -> e.bookingId().equals(id));
+        assertThat(payment.amountPaise()).isEqualTo(3000);
+        assertThat(payment.reason()).isEqualTo(PaymentReason.CANCELLATION_FEE);
+    }
+
+    @Test
+    void aDriverCancelsForFreeUnlessTheRiderDoesNotCome() throws Exception {
+        Long driver = newDrivers(1).getFirst();
+        RequestPostProcessor asDriver = as(driver.toString(), "ROLE_DRIVER");
+        Long first = assignedTo(driver);
+        assertThat(cancel(first, asDriver, CancelReason.RIDER_NO_SHOW)).hasStatus(422); // not even there yet
+        assertThat(cancel(first, asDriver, CancelReason.CAR_PROBLEM)).hasStatusOk().bodyJson().extractingPath("$.cancellationFeePaise").isEqualTo(0);
+        Long second = assignedTo(driver);
+        change(second, asDriver, BookingStatus.CAB_ARRIVED);
+        assertThat(cancel(second, asDriver, CancelReason.RIDER_NO_SHOW)).hasStatus(422);
+        Thread.sleep(1100);
+        assertThat(cancel(second, asDriver, CancelReason.RIDER_NO_SHOW)).hasStatusOk().bodyJson().extractingPath("$.cancellationFeePaise").isEqualTo(5000);
+    }
+
+    @Test
+    void rejectsAnUnknownRiderAndSaysSoWhenAnotherServiceIsDown() throws Exception {
+        when(entityClient.rider(rider)).thenThrow(HttpClientErrorException.create(HttpStatus.NOT_FOUND, "", null, null, null));
+        assertThat(book(rider, PaymentMethod.ONLINE)).hasStatus(422);
         reset(entityClient);
-        when(entityClient.rider(7L)).thenThrow(new ServiceUnavailableException("entity", null));
-        assertThat(book()).hasStatus(503);
+        when(entityClient.rider(rider)).thenThrow(new ServiceUnavailableException("entity", null));
+        assertThat(book(rider, PaymentMethod.ONLINE)).hasStatus(503);
+        when(locationClient.route(any())).thenThrow(new ServiceUnavailableException("location", null));
+        assertThat(post(rider(rider), "/quotes", """
+                {"startLocation":{"latitude":28.6,"longitude":77.2},"endLocation":{"latitude":28.7,"longitude":77.3}}""")).hasStatus(503);
     }
 
     private MvcTestResult read(Long id, String subject, String... authorities) {
@@ -310,9 +492,9 @@ class BookingApiTest {
         List<Long> drivers = newDrivers(2);
         Long id = offeredTo(drivers);
         String driver = drivers.getFirst().toString();
-        assertThat(read(id, "7", "ROLE_RIDER")).hasStatusOk();
+        assertThat(read(id, String.valueOf(rider), "ROLE_RIDER")).hasStatusOk();
         assertThat(read(id, "8", "ROLE_RIDER")).hasStatus(404);
-        assertThat(read(id, "7", "ROLE_DRIVER")).hasStatus(404);
+        assertThat(read(id, String.valueOf(rider), "ROLE_DRIVER")).hasStatus(404);
         assertThat(read(id, driver, "ROLE_DRIVER")).hasStatus(404);
         kafka.send(RideAnswered.of(true, id, drivers.getFirst()));
         awaitStatus(id, BookingStatus.DRIVER_ASSIGNED);
@@ -324,7 +506,10 @@ class BookingApiTest {
 
     @Test
     void onlyRidersBook() {
-        assertThat(mvc.post().uri("/api/v1/booking").with(as("5", "ROLE_DRIVER")).contentType(MediaType.APPLICATION_JSON).content("""
+        assertThat(post(as("5", "ROLE_DRIVER"), "", "{\"quoteId\":1,\"paymentMethod\":\"CASH\"}")).hasStatus(403);
+        assertThat(post(as("5", "ROLE_DRIVER"), "/quotes", """
                 {"startLocation":{"latitude":28.6,"longitude":77.2},"endLocation":{"latitude":28.7,"longitude":77.3}}""")).hasStatus(403);
+        assertThat(mvc.get().uri("/api/v1/booking").with(as("900", "payment:view"))).hasStatus(403);
+        assertThat(mvc.get().uri("/api/v1/booking").with(as("900", "ride:view"))).hasStatusOk();
     }
 }

@@ -3,6 +3,8 @@ package com.example.uberprojectbookingservice;
 import com.example.contracts.BookingStatus;
 import com.example.contracts.CarType;
 import com.example.contracts.GeoPoint;
+import com.example.contracts.PaymentMethod;
+import com.example.contracts.PaymentStatus;
 import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
@@ -26,7 +28,6 @@ public class Booking {
     private Long id;
     @JdbcTypeCode(SqlTypes.VARCHAR)
     private BookingStatus status = BookingStatus.REQUESTED;
-    /** Empty when any car will do. */
     @JdbcTypeCode(SqlTypes.VARCHAR)
     private CarType carType;
     private int attempt = 1;
@@ -43,6 +44,26 @@ public class Booking {
     private Instant startTime;
     private Instant endTime;
     private Long totalDistance;
+    /** The price the rider agreed to. */
+    private Long quoteId;
+    private Long farePaise;
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    private PaymentMethod paymentMethod;
+    /** Empty while nothing has to be paid. */
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    private PaymentStatus paymentStatus;
+    private long refundedPaise;
+    @JdbcTypeCode(SqlTypes.CHAR)
+    private String startCode;
+    private int startCodeFailures;
+    private Instant startCodeLockedUntil;
+    private Instant assignedAt;
+    private Instant arrivedAt;
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    private Actor cancelledBy;
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    private CancelReason cancelReason;
+    private Long cancellationFeePaise;
     @CreationTimestamp
     private Instant createdAt;
     @UpdateTimestamp

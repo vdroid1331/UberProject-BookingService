@@ -1,6 +1,6 @@
 # Booking service
 
-Creates rides, finds a driver for them and keeps their status.
+Fares, rides, finding a driver, cancellation, history and receipts.
 
 Part of a ride-hailing backend built from microservices. [uber-springboot-platform](https://github.com/vdroid1331/uber-springboot-platform) has the overview, the infrastructure and the scripts that start everything.
 
@@ -10,12 +10,42 @@ Every call needs a token, which this service checks itself. Riders and drivers a
 
 | Path | Who |
 |---|---|
-| `POST /api/v1/booking` | Riders |
+| `POST /api/v1/booking/quotes` | Riders. One price per car type, valid for 10 minutes |
+| `POST /api/v1/booking` | Riders, with `quoteId` and `paymentMethod` (`ONLINE` or `CASH`) |
+| `GET /api/v1/booking?page=0&size=20` | Riders and drivers see their own rides, staff with `ride:view` see all |
 | `GET /api/v1/booking/{id}` | The ride's rider and driver, services, and staff with `ride:view` |
+| `GET /api/v1/booking/{id}/receipt` | The same, once the ride is over |
 | `GET /api/v1/booking/current` | A rider or driver, for their open ride. 204 if there is none |
-| `PUT /api/v1/booking/{id}/status` | The ride's driver (`CAB_ARRIVED`, `IN_RIDE`, `COMPLETED`, in that order) and its rider (`CANCELLED`, until the ride starts) |
+| `PUT /api/v1/booking/{id}/status` | The ride's driver: `CAB_ARRIVED`, `IN_RIDE` (with `startCode`), `COMPLETED` |
+| `POST /api/v1/booking/{id}/cancel` | The ride's rider or driver, with a `reason`, until the ride starts |
+| `GET /api/v1/booking/{id}/cancellation-fee` | The ride's rider: what cancelling costs right now |
 
 API docs: `/swagger-ui.html` while it runs.
+
+## Ride rules
+
+```mermaid
+stateDiagram-v2
+  [*] --> REQUESTED
+  REQUESTED --> DRIVER_ASSIGNED
+  REQUESTED --> NO_DRIVER_FOUND
+  DRIVER_ASSIGNED --> CAB_ARRIVED
+  CAB_ARRIVED --> IN_RIDE: start code
+  IN_RIDE --> COMPLETED
+  REQUESTED --> CANCELLED
+  DRIVER_ASSIGNED --> CANCELLED
+  CAB_ARRIVED --> CANCELLED
+```
+
+- Every change is recorded in `booking_status_history`, with who made it.
+- A rider and a driver can each have one open ride. The primary keys of `active_rider` and `active_driver` guarantee it.
+- Only the rider sees the 4-digit start code. After five wrong tries the driver has to wait a minute.
+- Cancelling is free for the rider before a driver is assigned and for 2 minutes after. Then it costs ₹30, or ₹50 once the driver has arrived. Drivers cancel for free, and a rider who does not come within 5 minutes pays ₹50. `cancellation` in `application.yml` sets this.
+- When a ride ends, a `payment.requested` event is saved with it. The rider cannot book again until `payment.status` says it is paid.
+
+## Fares
+
+Base price, distance and time, by city and car type (tables `city` and `fare_rule`), with a minimum, rounded up to whole rupees. The route comes from the location service. All amounts are whole paise. The quote is saved and the ride uses it, so the price a rider agreed to does not change and never comes from the browser.
 
 ## Finding a driver
 
