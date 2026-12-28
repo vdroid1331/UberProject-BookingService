@@ -1,12 +1,8 @@
-# Tests start their own containers and do not need Eureka, Kafka or infra/.env.
+# Tests start their own containers and do not need Eureka or infra/.env.
 eureka:
   client:
     enabled: false
 MYSQL_ROOT_PASSWORD: unused
 SERVICE_SECRET: test-only-service-secret
-spring:
-  kafka:
-    admin:
-      auto-create: false
-    listener:
-      auto-startup: false
+matching:
+  offer-time: 2s

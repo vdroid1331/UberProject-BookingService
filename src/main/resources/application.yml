@@ -15,8 +15,11 @@ spring:
   kafka:
     bootstrap-servers: ${KAFKA_SERVERS:localhost:${KAFKA_PORT:9094}}
     consumer:
-      group-id: sample-group-2
+      group-id: booking-service
       auto-offset-reset: earliest
+      properties:
+        # After a crash another copy takes over in 10 seconds instead of 45, while drivers can still be found
+        session.timeout.ms: 10000
   cloud:
     loadbalancer:
       cache:
@@ -35,3 +38,11 @@ eureka:
     prefer-ip-address: true
     lease-renewal-interval-in-seconds: 5
     lease-expiration-duration-in-seconds: 15
+
+inbox.enabled: true
+
+matching:
+  # How long drivers have to accept before the ride is offered again
+  offer-time: 15s
+  # One attempt per value, each time further away
+  radius-km: 5,10,15

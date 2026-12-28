@@ -12,14 +12,4 @@ class ClientConfig {
     EntityClient entityClient(ServiceClients clients) {
         return clients.create(EntityClient.class, ServiceNames.ENTITY);
     }
-
-    @Bean
-    LocationClient locationClient(ServiceClients clients) {
-        return clients.create(LocationClient.class, ServiceNames.LOCATION);
-    }
-
-    @Bean
-    SocketClient socketClient(ServiceClients clients) {
-        return clients.create(SocketClient.class, ServiceNames.SOCKET);
-    }
 }

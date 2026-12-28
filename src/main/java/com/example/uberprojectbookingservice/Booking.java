@@ -1,6 +1,8 @@
 package com.example.uberprojectbookingservice;
 
 import com.example.contracts.BookingStatus;
+import com.example.contracts.CarType;
+import com.example.contracts.GeoPoint;
 import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
@@ -23,7 +25,15 @@ public class Booking {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
     @JdbcTypeCode(SqlTypes.VARCHAR)
-    private BookingStatus status = BookingStatus.ASSIGNING_DRIVER;
+    private BookingStatus status = BookingStatus.REQUESTED;
+    /** Empty when any car will do. */
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    private CarType carType;
+    private int attempt = 1;
+    /** When to look for drivers again. */
+    private Instant matchDeadline;
+    /** Grows with every status change. */
+    private int revision = 1;
     private Long riderId;
     private Long driverId;
     private double startLatitude;
@@ -37,4 +47,12 @@ public class Booking {
     private Instant createdAt;
     @UpdateTimestamp
     private Instant updatedAt;
+
+    public GeoPoint pickup() {
+        return new GeoPoint(startLatitude, startLongitude);
+    }
+
+    public GeoPoint destination() {
+        return new GeoPoint(endLatitude, endLongitude);
+    }
 }
