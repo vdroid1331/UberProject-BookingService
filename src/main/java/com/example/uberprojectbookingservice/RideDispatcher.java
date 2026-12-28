@@ -18,10 +18,12 @@ public class RideDispatcher {
 
     private final LocationClient locationClient;
     private final SocketClient socketClient;
+    private final RideOffers offers;
 
-    public RideDispatcher(LocationClient locationClient, SocketClient socketClient) {
+    public RideDispatcher(LocationClient locationClient, SocketClient socketClient, RideOffers offers) {
         this.locationClient = locationClient;
         this.socketClient = socketClient;
+        this.offers = offers;
     }
 
     @Async
@@ -32,6 +34,7 @@ public class RideDispatcher {
                 log.info("Booking {}: no drivers nearby", bookingId);
                 return;
             }
+            offers.save(bookingId, drivers); // first, so a quick answer is accepted
             socketClient.offerRide(new RideOffer(bookingId, riderId, drivers));
             log.info("Booking {}: offered to {} drivers", bookingId, drivers.size());
         } catch (RuntimeException ex) {
