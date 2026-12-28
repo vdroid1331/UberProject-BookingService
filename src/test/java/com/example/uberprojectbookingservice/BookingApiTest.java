@@ -1,7 +1,10 @@
 package com.example.uberprojectbookingservice;
 
 import com.example.contracts.BookingStatus;
+import com.example.contracts.CarDetails;
 import com.example.contracts.CarType;
+import com.example.contracts.DriverApprovalStatus;
+import com.example.contracts.DriverProfile;
 import com.example.contracts.GeoPoint;
 import com.example.contracts.PaymentMethod;
 import com.example.contracts.PaymentReason;
@@ -13,6 +16,7 @@ import com.example.contracts.RideCandidates;
 import com.example.contracts.RideOffersChanged;
 import com.example.contracts.RideRequested;
 import com.example.contracts.RideStatusChanged;
+import com.example.contracts.RiderProfile;
 import com.example.contracts.Route;
 import com.example.contracts.Topics;
 import com.example.kafkasupport.EventSender;
@@ -502,6 +506,29 @@ class BookingApiTest {
         assertThat(read(id, "900", "ride:view")).hasStatusOk();
         assertThat(read(id, "900", "payment:view")).hasStatus(404);
         assertThat(mvc.get().uri("/api/v1/booking/{id}", id)).hasStatus(401);
+    }
+
+    @Test
+    void bothSidesSeeWhoIsComing() throws Exception {
+        Long driver = newDrivers(1).getFirst();
+        Long id = assignedTo(driver);
+        when(entityClient.rider(rider)).thenReturn(new RiderProfile(rider, "Asha Rao", "+919800000000", 4.8, null));
+        when(entityClient.driver(driver)).thenReturn(new DriverProfile(driver, "Ravi Kumar", "+919800000001", "L1", DriverApprovalStatus.APPROVED, null,
+                new CarDetails("DL1", "Tata", "Nexon", CarType.SUV, "Blue"), null));
+        MvcTestResult people = mvc.get().uri("/api/v1/booking/{id}/people", id).with(rider(rider)).exchange();
+        assertThat(people).hasStatusOk().bodyJson().isLenientlyEqualTo("""
+                {"rider":{"firstName":"Asha","rating":4.8},"driver":{"firstName":"Ravi","rating":null},"car":{"plateNumber":"DL1"}}""");
+        assertThat(people).bodyText().doesNotContain("+91", "Kumar", "license");
+        assertThat(mvc.get().uri("/api/v1/booking/{id}/people", id).with(rider(8))).hasStatus(404);
+    }
+
+    @Test
+    void theAddressesStayWithTheRide() throws Exception {
+        MvcTestResult quotes = post(rider(rider), "/quotes", """
+                {"startLocation":{"latitude":28.6,"longitude":77.2},"endLocation":{"latitude":28.7,"longitude":77.3},"startAddress":"Home","endAddress":"Work"}""");
+        Integer quote = JsonPath.read(quotes.getResponse().getContentAsString(), "$[0].quoteId");
+        assertThat(post(rider(rider), "", "{\"quoteId\":" + quote + ",\"paymentMethod\":\"CASH\"}")).hasStatus(201).bodyJson()
+                .isLenientlyEqualTo("{\"startAddress\":\"Home\",\"endAddress\":\"Work\"}");
     }
 
     @Test

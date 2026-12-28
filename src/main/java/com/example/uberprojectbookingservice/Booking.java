@@ -41,6 +41,8 @@ public class Booking {
     private double startLongitude;
     private double endLatitude;
     private double endLongitude;
+    private String startAddress;
+    private String endAddress;
     private Instant startTime;
     private Instant endTime;
     private Long totalDistance;

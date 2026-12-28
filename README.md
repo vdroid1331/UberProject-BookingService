@@ -10,11 +10,12 @@ Every call needs a token, which this service checks itself. Riders and drivers a
 
 | Path | Who |
 |---|---|
-| `POST /api/v1/booking/quotes` | Riders. One price per car type, valid for 10 minutes |
+| `POST /api/v1/booking/quotes` | Riders. One price per car type, valid for 10 minutes. `startAddress` and `endAddress` are optional and only shown again later |
 | `POST /api/v1/booking` | Riders, with `quoteId` and `paymentMethod` (`ONLINE` or `CASH`) |
 | `GET /api/v1/booking?page=0&size=20` | Riders and drivers see their own rides, staff with `ride:view` see all |
 | `GET /api/v1/booking/{id}` | The ride's rider and driver, services, and staff with `ride:view` |
-| `GET /api/v1/booking/{id}/receipt` | The same, once the ride is over |
+| `GET /api/v1/booking/{id}/people` | The same. First names and ratings of both sides, and the car |
+| `GET /api/v1/booking/{id}/receipt` | The same as for the ride, once it is over |
 | `GET /api/v1/booking/current` | A rider or driver, for their open ride. 204 if there is none |
 | `PUT /api/v1/booking/{id}/status` | The ride's driver: `CAB_ARRIVED`, `IN_RIDE` (with `startCode`), `COMPLETED` |
 | `POST /api/v1/booking/{id}/cancel` | The ride's rider or driver, with a `reason`, until the ride starts |

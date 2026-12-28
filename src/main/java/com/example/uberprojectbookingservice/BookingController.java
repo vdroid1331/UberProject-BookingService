@@ -69,6 +69,13 @@ public class BookingController {
         return bookingService.get(Caller.of(caller), id);
     }
 
+    /** Who is coming, and with which car. */
+    @GetMapping("/{id}/people")
+    @PreAuthorize("isAuthenticated()")
+    public RidePeople people(Authentication caller, @PathVariable Long id) {
+        return bookingService.people(Caller.of(caller), id);
+    }
+
     @GetMapping("/{id}/receipt")
     @PreAuthorize("isAuthenticated()")
     public Receipt receipt(Authentication caller, @PathVariable Long id) {

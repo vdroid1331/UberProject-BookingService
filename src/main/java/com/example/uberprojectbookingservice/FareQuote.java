@@ -29,6 +29,8 @@ public class FareQuote {
     private double startLongitude;
     private double endLatitude;
     private double endLongitude;
+    private String startAddress;
+    private String endAddress;
     private long meters;
     private long seconds;
     private boolean estimated;

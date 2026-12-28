@@ -2,9 +2,11 @@ package com.example.uberprojectbookingservice;
 
 import com.example.contracts.BookingStatus;
 import com.example.contracts.BookingView;
+import com.example.contracts.DriverProfile;
 import com.example.contracts.PageOf;
 import com.example.contracts.PaymentMethod;
 import com.example.contracts.PaymentReason;
+import com.example.contracts.RiderProfile;
 import com.example.websupport.Caller;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.PageRequest;
@@ -64,6 +66,8 @@ public class BookingService {
         booking.setStartLongitude(quote.getStartLongitude());
         booking.setEndLatitude(quote.getEndLatitude());
         booking.setEndLongitude(quote.getEndLongitude());
+        booking.setStartAddress(quote.getStartAddress());
+        booking.setEndAddress(quote.getEndAddress());
         booking.setTotalDistance(quote.getMeters());
         booking.setCarType(quote.getCarType());
         booking.setQuoteId(quote.getId());
@@ -93,6 +97,15 @@ public class BookingService {
         Slice<Booking> found = caller.has("ride:view") ? bookings.findAllSlices(request)
                 : caller.has("ROLE_DRIVER") ? bookings.findByDriverId(caller.id(), request) : bookings.findByRiderId(caller.id(), request);
         return new PageOf<>(found.getContent().stream().map(booking -> view(caller, booking)).toList(), page, found.hasNext());
+    }
+
+    /** The driver and car are empty until someone accepted the ride. */
+    public RidePeople people(Caller caller, Long id) {
+        Booking booking = find(caller, id);
+        RiderProfile rider = entityClient.rider(booking.getRiderId());
+        DriverProfile driver = booking.getDriverId() == null ? null : entityClient.driver(booking.getDriverId());
+        return new RidePeople(RidePeople.Person.of(rider.name(), rider.rating()),
+                driver == null ? null : RidePeople.Person.of(driver.name(), driver.rating()), driver == null ? null : driver.car());
     }
 
     public Receipt receipt(Caller caller, Long id) {
@@ -205,6 +218,6 @@ public class BookingService {
         boolean codeNeeded = b.getStatus() == BookingStatus.DRIVER_ASSIGNED || b.getStatus() == BookingStatus.CAB_ARRIVED;
         return new BookingView(b.getId(), b.getStatus(), b.getRiderId(), b.getDriverId(), b.pickup(), b.destination(), b.getCarType(), b.getRevision(),
                 b.getFarePaise(), b.getPaymentMethod(), b.getPaymentStatus(), b.getCancellationFeePaise(),
-                codeNeeded && isRider(caller, b) ? b.getStartCode() : null, b.getCreatedAt());
+                codeNeeded && isRider(caller, b) ? b.getStartCode() : null, b.getCreatedAt(), b.getStartAddress(), b.getEndAddress());
     }
 }

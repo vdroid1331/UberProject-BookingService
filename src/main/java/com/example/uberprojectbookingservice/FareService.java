@@ -62,6 +62,8 @@ class FareService {
             quote.setStartLongitude(request.startLocation().longitude());
             quote.setEndLatitude(request.endLocation().latitude());
             quote.setEndLongitude(request.endLocation().longitude());
+            quote.setStartAddress(request.startAddress());
+            quote.setEndAddress(request.endAddress());
             quote.setExpiresAt(expiresAt);
             return quote;
         }).toList();
