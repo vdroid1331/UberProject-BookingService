@@ -11,209 +11,36 @@ import com.example.contracts.PaymentMethod;
 import com.example.contracts.PaymentReason;
 import com.example.contracts.PaymentRequested;
 import com.example.contracts.PaymentStatus;
-import com.example.contracts.PaymentStatusChanged;
 import com.example.contracts.RideAnswered;
-import com.example.contracts.RideCandidates;
 import com.example.contracts.RideOffersChanged;
 import com.example.contracts.RideRequested;
 import com.example.contracts.RideStatusChanged;
 import com.example.contracts.RiderProfile;
 import com.example.contracts.Route;
 import com.example.contracts.Topics;
-import com.example.kafkasupport.EventSender;
-import com.example.websupport.Flags;
 import com.example.websupport.ServiceUnavailableException;
 import com.jayway.jsonpath.JsonPath;
-import org.apache.kafka.clients.consumer.ConsumerRecord;
-import org.awaitility.Awaitility;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.context.TestConfiguration;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
-import org.springframework.jdbc.core.simple.JdbcClient;
-import org.springframework.kafka.annotation.KafkaListener;
-import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
-import org.springframework.kafka.core.KafkaTemplate;
-import org.springframework.security.core.authority.AuthorityUtils;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
-import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
 import org.springframework.web.client.HttpClientErrorException;
 
-import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
-import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.Callable;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicLong;
-import java.util.function.Predicate;
-import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.when;
-import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 
-/** Uses a real MySQL and Kafka. The test plays the location and socket services. Drivers have two seconds to accept. */
-@SpringBootTest
-@AutoConfigureMockMvc
-@Import({TestDatabase.class, BookingApiTest.Sent.class})
-class BookingApiTest {
-
-    /** Everything the service sent. */
-    @TestConfiguration(proxyBeanMethods = false)
-    static class Sent {
-
-        final List<Object> events = new CopyOnWriteArrayList<>();
-
-        @KafkaListener(topics = Topics.RIDE_REQUESTED, groupId = "test")
-        void onRideRequested(RideRequested event) {
-            events.add(event);
-        }
-
-        @KafkaListener(topics = Topics.RIDE_OFFERS, groupId = "test")
-        void onRideOffersChanged(RideOffersChanged event) {
-            events.add(event);
-        }
-
-        @KafkaListener(topics = Topics.RIDE_STATUS, groupId = "test")
-        void onRideStatusChanged(RideStatusChanged event) {
-            events.add(event);
-        }
-
-        @KafkaListener(topics = Topics.PAYMENT_REQUESTED, groupId = "test")
-        void onPaymentRequested(PaymentRequested event) {
-            events.add(event);
-        }
-
-        @KafkaListener(topics = Topics.RIDE_ACCEPTED + Topics.DEAD_LETTER, groupId = "test")
-        void onDeadLetter(ConsumerRecord<String, String> message) {
-            events.add(message.value());
-        }
-
-        <T> T await(Class<T> type, Predicate<T> wanted) {
-            return Awaitility.await().atMost(Duration.ofSeconds(20)).pollInterval(Duration.ofMillis(50))
-                    .until(() -> all(type, wanted).findFirst(), Optional::isPresent).orElseThrow();
-        }
-
-        <T> Stream<T> all(Class<T> type, Predicate<T> wanted) {
-            return events.stream().filter(type::isInstance).map(type::cast).filter(wanted);
-        }
-    }
-
-    private static final AtomicLong IDS = new AtomicLong(1000);
-
-    @Autowired
-    private MockMvcTester mvc;
-    @Autowired
-    private Sent sent;
-    @Autowired
-    private EventSender kafka;
-    @Autowired
-    private KafkaTemplate<String, String> template;
-    @Autowired
-    private KafkaListenerEndpointRegistry listeners;
-    @Autowired
-    private JdbcClient db;
-    @MockitoBean
-    private EntityClient entityClient;
-    @MockitoBean
-    private LocationClient locationClient;
-    @MockitoSpyBean
-    private Flags flags;
-
-    private static RequestPostProcessor as(String subject, String... authorities) {
-        return jwt().jwt(token -> token.subject(subject)).authorities(AuthorityUtils.createAuthorityList(authorities));
-    }
-
-    /** Otherwise the two seconds could be over before the first event is read. */
-    @BeforeEach
-    void waitForTheListeners() {
-        Awaitility.await().atMost(Duration.ofSeconds(20)).until(() -> listeners.getListenerContainers().stream()
-                .allMatch(listener -> listener.getAssignedPartitions() != null && !listener.getAssignedPartitions().isEmpty()));
-    }
-
-    private static List<Long> newDrivers(int count) {
-        return Stream.generate(IDS::incrementAndGet).limit(count).toList();
-    }
-
-    @BeforeEach
-    void thirteenKilometresInHalfAnHour() {
-        when(locationClient.route(any())).thenReturn(new Route(13_000, 1_800, false));
-        when(entityClient.rider(any())).thenAnswer(call -> new RiderProfile(call.getArgument(0), "Asha Rao", "+919800000000", null, null, false));
-    }
-
-    private static RequestPostProcessor rider(long id) {
-        return as(String.valueOf(id), "ROLE_RIDER");
-    }
-
-    private MvcTestResult post(RequestPostProcessor who, String path, String body) {
-        return mvc.post().uri("/api/v1/booking" + path).with(who).contentType(MediaType.APPLICATION_JSON).content(body).exchange();
-    }
-
-    /** For a trip in Delhi. */
-    private Integer quote(long rider, CarType carType) throws Exception {
-        MvcTestResult result = post(rider(rider), "/quotes", """
-                {"startLocation":{"latitude":28.6,"longitude":77.2},"endLocation":{"latitude":28.7,"longitude":77.3}}""");
-        assertThat(result).hasStatusOk();
-        return JsonPath.<List<Integer>>read(result.getResponse().getContentAsString(), "$[?(@.carType=='" + carType + "')].quoteId").getFirst();
-    }
-
-    private MvcTestResult book(long rider, PaymentMethod method) throws Exception {
-        return post(rider(rider), "", "{\"quoteId\":" + quote(rider, CarType.SUV) + ",\"paymentMethod\":\"" + method + "\"}");
-    }
-
-    /** Every test has its own rider, because a rider can only have one ride. */
-    private final long rider = IDS.incrementAndGet();
-
-    private Long bookingId() throws Exception {
-        return bookingId(rider);
-    }
-
-    private Long bookingId(long rider) throws Exception {
-        MvcTestResult result = book(rider, PaymentMethod.ONLINE);
-        assertThat(result).hasStatus(201).bodyJson().extractingPath("$.bookingStatus").isEqualTo("REQUESTED");
-        return JsonPath.<Number>read(result.getResponse().getContentAsString(), "$.bookingId").longValue();
-    }
-
-    private Long offeredTo(List<Long> drivers) throws Exception {
-        return offeredTo(rider, drivers);
-    }
-
-    private Long offeredTo(long rider, List<Long> drivers) throws Exception {
-        Long id = bookingId(rider);
-        kafka.send(RideCandidates.of(id, 1, drivers));
-        assertThat(sent.await(RideOffersChanged.class, e -> e.bookingId().equals(id)).driverIds()).isEqualTo(drivers);
-        return id;
-    }
-
-    private RideStatusChanged awaitStatus(Long id, BookingStatus status) {
-        return sent.await(RideStatusChanged.class, e -> e.bookingId().equals(id) && e.status() == status);
-    }
-
-    private Long assignedTo(Long driver) throws Exception {
-        Long id = offeredTo(List.of(driver));
-        kafka.send(RideAnswered.of(true, id, driver));
-        awaitStatus(id, BookingStatus.DRIVER_ASSIGNED);
-        return id;
-    }
-
-    private MvcTestResult change(Long id, RequestPostProcessor who, BookingStatus status) {
-        return mvc.put().uri("/api/v1/booking/{id}/status", id).with(who).contentType(MediaType.APPLICATION_JSON)
-                .content("{\"status\":\"" + status + "\"}").exchange();
-    }
+class BookingApiTest extends BookingTest {
 
     @Test
     void asksForDriversOfTheRightKindNearThePickup() throws Exception {
@@ -258,8 +85,8 @@ class BookingApiTest {
     void aRepeatedEventIsHandledOnce() throws Exception {
         Long driver = newDrivers(1).getFirst();
         Long id = bookingId();
-        kafka.send(RideCandidates.of(id, 1, List.of(driver)));
-        kafka.send(RideCandidates.of(id, 1, List.of(driver)));
+        kafka.send(candidates(id, 1, List.of(driver)));
+        kafka.send(candidates(id, 1, List.of(driver)));
         RideAnswered accepted = RideAnswered.of(true, id, driver);
         sent.await(RideOffersChanged.class, e -> e.bookingId().equals(id));
         kafka.send(accepted);
@@ -301,6 +128,8 @@ class BookingApiTest {
     void eventsSentWhileTheServiceWasDownAreHandledAfterwards() throws Exception {
         Long driver = newDrivers(1).getFirst();
         Long id = offeredTo(List.of(driver));
+        // On a busy computer the restart takes longer than the short offers of these tests
+        db.sql("update booking set match_deadline = match_deadline + interval 1 minute where id = ?").param(id).update();
         listeners.stop();
         try {
             kafka.send(RideAnswered.of(true, id, driver));
@@ -318,24 +147,6 @@ class BookingApiTest {
         kafka.send(RideAnswered.of(true, id, driver));
         awaitStatus(id, BookingStatus.DRIVER_ASSIGNED);
         assertThat(sent.await(String.class, "{broken"::equals)).isNotNull();
-    }
-
-    private MvcTestResult start(Long id, Long driver, String code) {
-        return mvc.put().uri("/api/v1/booking/{id}/status", id).with(as(driver.toString(), "ROLE_DRIVER")).contentType(MediaType.APPLICATION_JSON)
-                .content("{\"status\":\"IN_RIDE\",\"startCode\":\"" + code + "\"}").exchange();
-    }
-
-    private String startCode(Long id) throws Exception {
-        return JsonPath.read(read(id, String.valueOf(rider), "ROLE_RIDER").getResponse().getContentAsString(), "$.startCode");
-    }
-
-    private MvcTestResult cancel(Long id, RequestPostProcessor who, CancelReason reason) {
-        return post(who, "/" + id + "/cancel", "{\"reason\":\"" + reason + "\"}");
-    }
-
-    private void paid(Long id, Long driver, PaymentStatus status) {
-        kafka.send(PaymentStatusChanged.of(id, rider, driver, status, 100, 0));
-        Awaitility.await().until(() -> db.sql("select payment_status from booking where id = ?").param(id).query(String.class).single().equals(status.name()));
     }
 
     @Test
@@ -494,10 +305,6 @@ class BookingApiTest {
                 {"startLocation":{"latitude":28.6,"longitude":77.2},"endLocation":{"latitude":28.7,"longitude":77.3}}""")).hasStatus(503);
     }
 
-    private MvcTestResult read(Long id, String subject, String... authorities) {
-        return mvc.get().uri("/api/v1/booking/{id}", id).with(as(subject, authorities)).exchange();
-    }
-
     @Test
     void aRideIsOnlyVisibleToItsRiderItsDriverAndStaff() throws Exception {
         List<Long> drivers = newDrivers(2);
@@ -521,7 +328,7 @@ class BookingApiTest {
         Long id = assignedTo(driver);
         when(entityClient.rider(rider)).thenReturn(new RiderProfile(rider, "Asha Rao", "+919800000000", 4.8, null, false));
         when(entityClient.driver(driver)).thenReturn(new DriverProfile(driver, "Ravi Kumar", "+919800000001", "L1", DriverApprovalStatus.APPROVED, null,
-                new CarDetails("DL1", "Tata", "Nexon", CarType.SUV, "Blue"), null, false));
+                new CarDetails("DL1", "Tata", "Nexon", CarType.SUV, "Blue"), null, false, Set.of()));
         MvcTestResult people = mvc.get().uri("/api/v1/booking/{id}/people", id).with(rider(rider)).exchange();
         assertThat(people).hasStatusOk().bodyJson().isLenientlyEqualTo("""
                 {"rider":{"firstName":"Asha","rating":4.8},"driver":{"firstName":"Ravi","rating":null},"car":{"plateNumber":"DL1"}}""");
@@ -547,13 +354,6 @@ class BookingApiTest {
         assertThat(mvc.get().uri("/api/v1/booking").with(as("900", "ride:view"))).hasStatusOk();
     }
 
-    private static final RequestPostProcessor OPS = as("900", "ride:view", "ride:manage");
-    private static final RequestPostProcessor FINANCE = as("901", "pricing:manage");
-
-    private List<String> audited(String target) {
-        return db.sql("select payload from outbox where topic = 'admin.action' and event_key = ? order by id").param(target).query(String.class).list();
-    }
-
     @Test
     void staffGiveARideToAnotherDriver() throws Exception {
         List<Long> drivers = newDrivers(3);
@@ -574,7 +374,7 @@ class BookingApiTest {
         assertThat(search.excludedDriverIds()).containsExactly(first);
         kafka.send(RideAnswered.of(true, id, drivers.get(1))); // from the first search, long closed
         Long second = drivers.get(2);
-        kafka.send(RideCandidates.of(id, 2, List.of(second)));
+        kafka.send(candidates(id, 2, List.of(second)));
         sent.await(RideOffersChanged.class, e -> e.bookingId().equals(id) && e.open() && e.driverIds().equals(List.of(second)));
         kafka.send(RideAnswered.of(true, id, second));
         sent.await(RideStatusChanged.class, e -> e.bookingId().equals(id) && second.equals(e.driverId()));
@@ -632,9 +432,9 @@ class BookingApiTest {
     @Test
     void newPricesCountForNewQuotesOnly() throws Exception {
         Integer old = quote(rider, CarType.XL);
-        String path = "/api/v1/booking/pricing/Delhi/XL";
+        String path = "/api/v1/booking/pricing/Delhi/RIDE/XL";
         String prices = "\"prices\":{\"basePaise\":10000,\"perKmPaise\":3000,\"perMinutePaise\":300,\"minimumPaise\":20000}";
-        assertThat(post(FINANCE, "/pricing/Delhi/XL/preview", "{" + prices + ",\"meters\":10000,\"seconds\":600}")).hasStatusOk().bodyJson()
+        assertThat(post(FINANCE, "/pricing/Delhi/RIDE/XL/preview", "{" + prices + ",\"meters\":10000,\"seconds\":600}")).hasStatusOk().bodyJson()
                 .isLenientlyEqualTo("{\"now\":{\"totalPaise\":33000},\"then\":{\"totalPaise\":43000}}");
         String body = "{\"version\":1," + prices + ",\"note\":\"Diesel is up\"}";
         assertThat(mvc.put().uri(path).with(OPS).contentType(MediaType.APPLICATION_JSON).content(body)).hasStatus(403);
@@ -642,7 +442,7 @@ class BookingApiTest {
         assertThat(mvc.put().uri(path).with(FINANCE).contentType(MediaType.APPLICATION_JSON).content(body)).hasStatusOk().bodyJson().extractingPath("$.version").isEqualTo(2);
         assertThat(mvc.put().uri(path).with(FINANCE).contentType(MediaType.APPLICATION_JSON).content(body)).hasStatus(409);
         assertThat(mvc.get().uri(path + "/history").with(FINANCE)).bodyJson().isLenientlyEqualTo("[{\"version\":2,\"changedBy\":901,\"note\":\"Diesel is up\"},{\"version\":1,\"changedBy\":null}]");
-        assertThat(audited("pricing:Delhi/XL")).hasSize(1);
+        assertThat(audited("pricing:Delhi/RIDE/XL")).hasSize(1);
         // 100 + 13 x 30 + 30 x 3 = 580 rupees
         assertThat(db.sql("select total_paise from fare_quote where id = ?").param(quote(rider, CarType.XL)).query(Long.class).single()).isEqualTo(58_000);
         assertThat(post(rider(rider), "", "{\"quoteId\":" + old + ",\"paymentMethod\":\"CASH\"}")).hasStatus(201).bodyJson().extractingPath("$.farePaise").isEqualTo(44_000);

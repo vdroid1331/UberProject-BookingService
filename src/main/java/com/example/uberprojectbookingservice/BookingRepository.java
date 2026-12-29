@@ -52,7 +52,7 @@ public interface BookingRepository extends JpaRepository<Booking, Long> {
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("""
             update Booking b
-            set b.status = com.example.contracts.BookingStatus.REQUESTED, b.driverId = null, b.assignedAt = null, b.arrivedAt = null,
+            set b.status = com.example.contracts.BookingStatus.REQUESTED, b.driverId = null, b.assignedAt = null, b.arrivedAt = null, b.poolId = null,
                 b.firstAttempt = b.attempt + 1, b.attempt = b.attempt + 1, b.matchDeadline = :next, b.revision = b.revision + 1, b.updatedAt = :now
             where b.id = :id and b.status = :from""")
     int releaseDriver(Long id, BookingStatus from, Instant next, Instant now);
@@ -68,6 +68,15 @@ public interface BookingRepository extends JpaRepository<Booking, Long> {
             select b from Booking b
             where b.status = com.example.contracts.BookingStatus.REQUESTED and b.matchDeadline <= :now order by b.matchDeadline limit 100""")
     List<Booking> findOverdue(Instant now);
+
+    @Query("""
+            select b from Booking b
+            where b.status = com.example.contracts.BookingStatus.SCHEDULED and b.matchDeadline <= :now order by b.matchDeadline limit 100""")
+    List<Booking> findScheduledUntil(Instant now);
+
+    long countByRiderIdAndStatus(Long riderId, BookingStatus status);
+
+    List<Booking> findByDriverIdAndStatusIn(Long driverId, List<BookingStatus> statuses);
 
     boolean existsByRiderIdAndPaymentStatusIn(Long riderId, List<PaymentStatus> statuses);
 

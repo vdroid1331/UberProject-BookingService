@@ -1,5 +1,6 @@
 package com.example.uberprojectbookingservice;
 
+import com.example.contracts.Candidate;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 
@@ -18,11 +19,11 @@ class RideOffers {
         this.db = db;
     }
 
-    void save(Long bookingId, int attempt, List<Long> driverIds) {
-        for (Long driverId : driverIds) {
+    void save(Long bookingId, int attempt, List<Candidate> drivers) {
+        for (Candidate driver : drivers) {
             db.sql("""
-                    insert into ride_offer (booking_id, driver_id, attempt, created_at) values (?, ?, ?, utc_timestamp(6))
-                    on duplicate key update attempt = values(attempt), created_at = values(created_at)""").params(bookingId, driverId, attempt).update();
+                    insert into ride_offer (booking_id, driver_id, attempt, eta_seconds, created_at) values (?, ?, ?, ?, utc_timestamp(6))
+                    on duplicate key update attempt = values(attempt), eta_seconds = values(eta_seconds), created_at = values(created_at)""").params(bookingId, driver.driverId(), attempt, driver.etaSeconds()).update();
         }
     }
 
@@ -38,6 +39,11 @@ class RideOffers {
     boolean allDeclined(Long bookingId, int attempt) {
         return db.sql("select count(*) from ride_offer where booking_id = ? and attempt = ? and declined = 0")
                 .params(bookingId, attempt).query(Long.class).single() == 0;
+    }
+
+    /** Drivers who were asked in this attempt and said nothing. */
+    List<Long> silent(Long bookingId, int attempt) {
+        return db.sql("select driver_id from ride_offer where booking_id = ? and attempt = ? and declined = 0 order by driver_id").params(bookingId, attempt).query(Long.class).list();
     }
 
     /** Drivers who said no are not asked again. */

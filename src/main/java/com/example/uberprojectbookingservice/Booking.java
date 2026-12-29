@@ -2,9 +2,13 @@ package com.example.uberprojectbookingservice;
 
 import com.example.contracts.BookingStatus;
 import com.example.contracts.CarType;
+import com.example.contracts.CurrencyCode;
 import com.example.contracts.GeoPoint;
 import com.example.contracts.PaymentMethod;
 import com.example.contracts.PaymentStatus;
+import com.example.contracts.ServiceType;
+import com.example.contracts.TripStop;
+import jakarta.persistence.Convert;
 import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
@@ -17,6 +21,7 @@ import org.hibernate.annotations.UpdateTimestamp;
 import org.hibernate.type.SqlTypes;
 
 import java.time.Instant;
+import java.util.List;
 
 @Entity
 @Getter
@@ -52,6 +57,8 @@ public class Booking {
     private Long quoteId;
     private Long farePaise;
     @JdbcTypeCode(SqlTypes.VARCHAR)
+    private CurrencyCode currency = CurrencyCode.INR;
+    @JdbcTypeCode(SqlTypes.VARCHAR)
     private PaymentMethod paymentMethod;
     /** Empty while nothing has to be paid. */
     @JdbcTypeCode(SqlTypes.VARCHAR)
@@ -68,6 +75,21 @@ public class Booking {
     @JdbcTypeCode(SqlTypes.VARCHAR)
     private CancelReason cancelReason;
     private Long cancellationFeePaise;
+    @JdbcTypeCode(SqlTypes.VARCHAR)
+    private ServiceType service = ServiceType.RIDE;
+    @Convert(converter = StopList.class)
+    private List<TripStop> stops = List.of();
+    /** How many of the stops the driver has reached. */
+    private int nextStop;
+    private Instant scheduledFor;
+    private int seats = 1;
+    /** The rides one car does together. */
+    private Long poolId;
+    private Integer rentalHours;
+    private long discountPaise;
+    private int surgePercent = 100;
+    /** The company that pays. */
+    private Long businessId;
     @CreationTimestamp
     private Instant createdAt;
     @UpdateTimestamp
@@ -75,6 +97,16 @@ public class Booking {
 
     public GeoPoint pickup() {
         return new GeoPoint(startLatitude, startLongitude);
+    }
+
+    /** Where the driver goes now. */
+    GeoPoint target() {
+        return status != BookingStatus.IN_RIDE ? pickup() : nextStop < stops.size() ? stops.get(nextStop).location() : destination();
+    }
+
+    /** What the driver's share is taken from. The platform pays the discount. */
+    Long fullFarePaise() {
+        return farePaise == null ? null : farePaise + discountPaise;
     }
 
     public GeoPoint destination() {

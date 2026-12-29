@@ -1,7 +1,9 @@
 package com.example.uberprojectbookingservice;
 
 import com.example.contracts.CarType;
+import com.example.contracts.CurrencyCode;
 import com.example.contracts.Route;
+import com.example.contracts.ServiceType;
 import com.example.kafkasupport.AuditLog;
 import com.example.websupport.TableQuery;
 import org.springframework.http.HttpStatus;
@@ -17,10 +19,11 @@ import java.util.List;
 @Service
 class Pricing {
 
-    record PriceList(String city, CarType carType, int version, long basePaise, long perKmPaise, long perMinutePaise, long minimumPaise) {
+    record PriceList(String city, ServiceType service, CarType carType, int version, long basePaise, long perKmPaise, long perMinutePaise, long minimumPaise,
+                     CurrencyCode currency) {
 
         FareRule rule() {
-            return new FareRule(city, carType, basePaise, perKmPaise, perMinutePaise, minimumPaise);
+            return new FareRule(city, service, carType, basePaise, perKmPaise, perMinutePaise, minimumPaise, currency);
         }
     }
 
@@ -31,7 +34,8 @@ class Pricing {
     record Preview(FareDetails now, FareDetails then) {
     }
 
-    private static final String ONE = " where city = ? and car_type = ?";
+    private static final String CURRENT = "select r.*, c.currency from fare_rule r join city c on c.name = r.city";
+    private static final String ONE = " where city = ? and service = ? and car_type = ?";
 
     private final JdbcClient db;
     private final AuditLog audit;
@@ -42,51 +46,58 @@ class Pricing {
     }
 
     List<PriceList> all() {
-        return db.sql("select * from fare_rule order by city, base_paise").query(TableQuery.rows(PriceList.class)).list();
+        return db.sql(CURRENT + " order by r.city, r.service, r.base_paise").query(TableQuery.rows(PriceList.class)).list();
     }
 
-    List<PriceVersion> history(String city, CarType carType) {
-        return db.sql("select * from fare_rule_history" + ONE + " order by version desc").params(city, carType.name()).query(TableQuery.rows(PriceVersion.class)).list();
+    List<PriceVersion> history(String city, ServiceType service, CarType carType) {
+        return db.sql("select * from fare_rule_history" + ONE + " order by version desc").params(city, service.name(), carType.name()).query(TableQuery.rows(PriceVersion.class)).list();
     }
 
-    Preview preview(String city, CarType carType, StaffRequests.PreviewPrices request) {
+    Preview preview(String city, ServiceType service, CarType carType, StaffRequests.PreviewPrices request) {
         Route route = new Route(request.meters(), request.seconds(), false);
-        return new Preview(price(find(city, carType).rule(), route), price(rule(city, carType, request.prices()), route));
+        PriceList now = find(city, service, carType);
+        StaffRequests.Prices p = request.prices();
+        FareRule then = new FareRule(city, service, carType, p.basePaise(), p.perKmPaise(), p.perMinutePaise(), p.minimumPaise(), now.currency());
+        return new Preview(price(now.rule(), route), price(then, route));
     }
 
     private static FareDetails price(FareRule rule, Route route) {
         FareQuote quote = new FareQuote();
-        rule.apply(quote, route);
+        rule.apply(quote, route, 100, 0);
         return FareDetails.of(quote);
     }
 
-    private static FareRule rule(String city, CarType carType, StaffRequests.Prices p) {
-        return new FareRule(city, carType, p.basePaise(), p.perKmPaise(), p.perMinutePaise(), p.minimumPaise());
-    }
-
     @Transactional
-    public PriceList publish(Long staffId, String city, CarType carType, StaffRequests.PublishPrices request) {
-        PriceList before = find(city, carType);
+    public PriceList publish(Long staffId, String city, ServiceType service, CarType carType, StaffRequests.PublishPrices request) {
+        PriceList before = find(city, service, carType);
         StaffRequests.Prices p = request.prices();
         int changed = db.sql("update fare_rule set base_paise = ?, per_km_paise = ?, per_minute_paise = ?, minimum_paise = ?, version = version + 1" + ONE + " and version = ?")
-                .params(p.basePaise(), p.perKmPaise(), p.perMinutePaise(), p.minimumPaise(), city, carType.name(), request.version()).update();
+                .params(p.basePaise(), p.perKmPaise(), p.perMinutePaise(), p.minimumPaise(), city, service.name(), carType.name(), request.version()).update();
         if (changed == 0) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Someone else changed these prices in the meantime. Please look at them again.");
         }
-        PriceList after = find(city, carType);
+        PriceList after = find(city, service, carType);
         db.sql("""
-                insert into fare_rule_history (city, car_type, version, base_paise, per_km_paise, per_minute_paise, minimum_paise, changed_by, note, created_at)
-                values (?, ?, ?, ?, ?, ?, ?, ?, ?, utc_timestamp(6))""")
-                .params(city, carType.name(), after.version(), p.basePaise(), p.perKmPaise(), p.perMinutePaise(), p.minimumPaise(), staffId, request.note()).update();
-        audit.entry(staffId, "pricing.change", "pricing:" + city + "/" + carType)
+                insert into fare_rule_history (city, service, car_type, version, base_paise, per_km_paise, per_minute_paise, minimum_paise, changed_by, note, created_at)
+                values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, utc_timestamp(6))""")
+                .params(city, service.name(), carType.name(), after.version(), p.basePaise(), p.perKmPaise(), p.perMinutePaise(), p.minimumPaise(), staffId, request.note()).update();
+        audit.entry(staffId, "pricing.change", "pricing:" + city + "/" + service + "/" + carType)
                 .change("basePaise", before.basePaise(), after.basePaise()).change("perKmPaise", before.perKmPaise(), after.perKmPaise())
                 .change("perMinutePaise", before.perMinutePaise(), after.perMinutePaise()).change("minimumPaise", before.minimumPaise(), after.minimumPaise())
                 .change("version", before.version(), after.version()).note(request.note()).save();
         return after;
     }
 
-    private PriceList find(String city, CarType carType) {
-        return db.sql("select * from fare_rule" + ONE).params(city, carType.name()).query(TableQuery.rows(PriceList.class)).optional()
+    private PriceList find(String city, ServiceType service, CarType carType) {
+        return db.sql(CURRENT + " where r.city = ? and r.service = ? and r.car_type = ?").params(city, service.name(), carType.name()).query(TableQuery.rows(PriceList.class)).optional()
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+    }
+
+    @Transactional
+    public void setMaxSurge(Long staffId, String city, int percent) {
+        Integer before = db.sql("select max_surge_percent from city where name = ?").param(city).query(Integer.class).optional()
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        db.sql("update city set max_surge_percent = ? where name = ?").params(percent, city).update();
+        audit.entry(staffId, "pricing.max-surge", "city:" + city).change("maxSurgePercent", before, percent).save();
     }
 }

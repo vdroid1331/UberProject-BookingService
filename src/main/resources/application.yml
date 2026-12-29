@@ -47,11 +47,26 @@ matching:
   offer-time: 15s
   # One attempt per value, each time further away
   radius-km: 5,10,15
+  # How many drivers are asked at once: those who can be there soonest
+  offers: 5
+  # A driver who never accepts counts as this much further away
+  refusal-penalty: 4m
+  # When to start looking for the driver of a scheduled ride
+  scheduled-lead: 15m
 
 cancellation:
   # Free for the rider until this long after a driver was assigned
   free-time: 2m
-  fee-paise: 3000
-  arrived-fee-paise: 5000
+  fees:
+    INR: { late-paise: 3000, arrived-paise: 5000 }
+    AED: { late-paise: 700, arrived-paise: 1200 }
+    GBP: { late-paise: 200, arrived-paise: 400 }
   # A driver who waited this long at the pickup can cancel, and the rider pays the fee
   no-show-time: 5m
+
+# For inviting a friend, and the most that the friend saves
+referral:
+  reward-paise:
+    INR: 10000
+    AED: 2000
+    GBP: 500

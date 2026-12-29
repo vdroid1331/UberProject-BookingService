@@ -6,6 +6,7 @@ MYSQL_ROOT_PASSWORD: unused
 SERVICE_SECRET: test-only-service-secret
 matching:
   offer-time: 2s
+  offers: 10
 cancellation:
   free-time: 1s
   no-show-time: 1s

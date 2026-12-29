@@ -33,8 +33,12 @@ class ActiveRides {
         db.sql("delete from active_driver where driver_id = ?").param(driverId).update();
     }
 
-    void release(Long bookingId) {
-        db.sql("delete from active_driver where booking_id = ?").param(bookingId).update();
+    /** To another ride of the same pool. */
+    void moveDriver(Long driverId, Long bookingId) {
+        db.sql("update active_driver set booking_id = ? where driver_id = ?").params(bookingId, driverId).update();
+    }
+
+    void releaseRider(Long bookingId) {
         db.sql("delete from active_rider where booking_id = ?").param(bookingId).update();
     }
 }

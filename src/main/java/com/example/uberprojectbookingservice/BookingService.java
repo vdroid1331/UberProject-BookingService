@@ -6,10 +6,12 @@ import com.example.contracts.BookingView;
 import com.example.contracts.DriverProfile;
 import com.example.contracts.Flag;
 import com.example.contracts.PageOf;
-import com.example.contracts.RideForSupport;
 import com.example.contracts.PaymentMethod;
 import com.example.contracts.PaymentReason;
+import com.example.contracts.RideForSupport;
+import com.example.contracts.RideMeters;
 import com.example.contracts.RiderProfile;
+import com.example.contracts.ServiceType;
 import com.example.websupport.Caller;
 import com.example.websupport.Flags;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -34,8 +36,9 @@ import java.util.Set;
 @Service
 public class BookingService {
 
-    private static final List<BookingStatus> OPEN = Arrays.stream(BookingStatus.values()).filter(BookingStatus::isOpen).toList();
+    private static final List<BookingStatus> ACTIVE = Arrays.stream(BookingStatus.values()).filter(BookingStatus::isActive).toList();
     private static final Set<BookingStatus> SET_BY_DRIVER = Set.of(BookingStatus.CAB_ARRIVED, BookingStatus.IN_RIDE, BookingStatus.COMPLETED);
+    private static final int MAX_SCHEDULED = 5;
     private static final int CODE_TRIES = 5;
     private static final Duration CODE_LOCK = Duration.ofMinutes(1);
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -47,9 +50,13 @@ public class BookingService {
     private final RideChanges changes;
     private final CancellationRules cancellation;
     private final Flags flags;
+    private final Pools pools;
+    private final Parcels parcels;
+    private final LocationClient locationClient;
+    private final Companies companies;
 
     public BookingService(BookingRepository bookings, EntityClient entityClient, FareService fares, RideMatching matching, RideChanges changes,
-                          CancellationRules cancellation, Flags flags) {
+                          CancellationRules cancellation, Flags flags, Pools pools, Parcels parcels, LocationClient locationClient, Companies companies) {
         this.bookings = bookings;
         this.entityClient = entityClient;
         this.fares = fares;
@@ -57,6 +64,10 @@ public class BookingService {
         this.changes = changes;
         this.cancellation = cancellation;
         this.flags = flags;
+        this.pools = pools;
+        this.parcels = parcels;
+        this.locationClient = locationClient;
+        this.companies = companies;
     }
 
     public BookingView create(Caller rider, CreateBookingRequest request) {
@@ -64,7 +75,8 @@ public class BookingService {
         if (request.paymentMethod() == PaymentMethod.CASH && !flags.isOn(Flag.CASH)) {
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT, "Paying in cash is not possible at the moment. Please pay online.");
         }
-        FareQuote quote = fares.accept(rider.id(), request.quoteId());
+        FareQuote quote = fares.accept(rider.id(), request.quoteId(), null);
+        check(rider, request, quote);
         try {
             if (entityClient.rider(rider.id()).suspended()) {
                 throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Your account is suspended. Please contact support.");
@@ -84,23 +96,56 @@ public class BookingService {
         booking.setCarType(quote.getCarType());
         booking.setQuoteId(quote.getId());
         booking.setFarePaise(quote.getTotalPaise());
+        booking.setCurrency(quote.getCurrency());
         booking.setPaymentMethod(request.paymentMethod());
-        booking.setStartCode("%04d".formatted(RANDOM.nextInt(10_000)));
+        booking.setStartCode(newCode());
+        booking.setService(quote.getService());
+        booking.setStops(quote.getStops());
+        booking.setScheduledFor(quote.getScheduledFor());
+        booking.setSeats(quote.getSeats());
+        booking.setRentalHours(quote.getRentalHours());
+        booking.setDiscountPaise(quote.getDiscountPaise());
+        booking.setSurgePercent(quote.getSurgePercent());
+        if (request.paymentMethod() == PaymentMethod.BUSINESS) {
+            booking.setBusinessId(companies.payer(rider.id(), quote.getTotalPaise(), quote.getCurrency()));
+        }
+        Booking saved;
         try {
-            return view(rider, matching.start(booking)); // the transaction does not include the call to the entity service
+            saved = matching.start(booking, quote.getPromoCode(), request.parcel()); // the transaction does not include the calls to other services
         } catch (DataIntegrityViolationException ex) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "This price was already used.");
         }
+        return view(rider, matching.joinPool(saved) ? bookings.findById(saved.getId()).orElseThrow() : saved);
+    }
+
+    private void check(Caller rider, CreateBookingRequest request, FareQuote quote) {
+        if (quote.getService() == ServiceType.PARCEL && request.parcel() == null) {
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT, "Please say what you send, and to whom.");
+        }
+        if (quote.getScheduledFor() != null) {
+            if (quote.getScheduledFor().isBefore(Instant.now().plus(Duration.ofMinutes(15)))) {
+                throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT, "This time is too soon now. Please choose it again.");
+            }
+            if (bookings.countByRiderIdAndStatus(rider.id(), BookingStatus.SCHEDULED) >= MAX_SCHEDULED) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "You can have " + MAX_SCHEDULED + " scheduled rides.");
+            }
+        }
+    }
+
+    static String newCode() {
+        return "%04d".formatted(RANDOM.nextInt(10_000));
     }
 
     public BookingView get(Caller caller, Long id) {
         return view(caller, find(caller, id));
     }
 
-    /** The ride an app shows after it starts or reconnects. */
+    /** The ride an app shows after it starts or reconnects. In a pool that is the one with the next stop. */
     public Optional<BookingView> current(Caller caller) {
-        return (caller.has("ROLE_DRIVER") ? bookings.findFirstByDriverIdAndStatusInOrderByIdDesc(caller.id(), OPEN)
-                : bookings.findFirstByRiderIdAndStatusInOrderByIdDesc(caller.id(), OPEN)).map(booking -> view(caller, booking));
+        Optional<Booking> found = caller.has("ROLE_DRIVER") ? bookings.findFirstByDriverIdAndStatusInOrderByIdDesc(caller.id(), ACTIVE)
+                : bookings.findFirstByRiderIdAndStatusInOrderByIdDesc(caller.id(), ACTIVE);
+        return found.map(booking -> caller.has("ROLE_DRIVER") && booking.getPoolId() != null
+                ? pools.next(booking.getPoolId()).flatMap(stop -> bookings.findById(stop.bookingId())).orElse(booking) : booking).map(booking -> view(caller, booking));
     }
 
     /** Riders and drivers see their own rides, staff see all. Newest first. */
@@ -113,7 +158,10 @@ public class BookingService {
 
     /** The driver and car are empty until someone accepted the ride. */
     public RidePeople people(Caller caller, Long id) {
-        Booking booking = find(caller, id);
+        return people(find(caller, id));
+    }
+
+    RidePeople people(Booking booking) {
         RiderProfile rider = entityClient.rider(booking.getRiderId());
         DriverProfile driver = booking.getDriverId() == null ? null : entityClient.driver(booking.getDriverId());
         return new RidePeople(RidePeople.Person.of(rider.name(), rider.rating()),
@@ -128,7 +176,7 @@ public class BookingService {
         boolean completed = b.getStatus() == BookingStatus.COMPLETED;
         Long due = completed ? b.getFarePaise() : b.getCancellationFeePaise();
         return new Receipt(id, b.getStatus(), b.pickup(), b.destination(), b.getStartTime(), b.getEndTime(),
-                completed && b.getQuoteId() != null ? fares.details(b.getQuoteId()) : null, due == null ? 0 : due,
+                completed && b.getQuoteId() != null ? fares.details(b.getQuoteId()) : null, due == null ? 0 : due, b.getCurrency(),
                 b.getPaymentMethod(), b.getPaymentStatus(), b.getRefundedPaise(), b.getCancelReason(), changes.history(id));
     }
 
@@ -144,9 +192,10 @@ public class BookingService {
 
     private RideForSupport forSupport(Booking b) {
         FareDetails fare = b.getQuoteId() == null ? null : fares.details(b.getQuoteId());
-        return new RideForSupport(b.getId(), b.getStatus(), b.getCreatedAt(), b.getStartTime(), b.getEndTime(), b.getCarType(), fare == null ? null : fare.city(),
-                b.getFarePaise(), fare == null ? null : new RideForSupport.Fare(fare.meters(), fare.seconds(), fare.basePaise(), fare.distancePaise(), fare.timePaise(), fare.adjustmentPaise()),
-                b.getCancellationFeePaise(), b.getCancelReason() == null ? null : b.getCancelReason().name(), b.getPaymentMethod(), b.getPaymentStatus(), b.getRefundedPaise());
+        return new RideForSupport(b.getId(), b.getStatus(), b.getCreatedAt(), b.getStartTime(), b.getEndTime(), b.getService(), b.getCarType(), fare == null ? null : fare.city(),
+                b.getFarePaise(), fare == null ? null : new RideForSupport.Fare(fare.meters(), fare.seconds(), fare.basePaise(), fare.distancePaise(), fare.timePaise(),
+                        fare.surgePaise(), fare.feesPaise(), fare.extraPaise(), fare.discountPaise(), fare.adjustmentPaise()),
+                b.getCancellationFeePaise(), b.getCancelReason() == null ? null : b.getCancelReason().name(), b.getPaymentMethod(), b.getPaymentStatus(), b.getRefundedPaise(), b.getCurrency());
     }
 
     /** Drivers move a ride forward one step at a time. A wrong start code is counted, so that error must not undo the transaction. */
@@ -159,16 +208,33 @@ public class BookingService {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "This ride cannot change to " + to + " now.");
         }
         if (to == BookingStatus.IN_RIDE) {
-            checkStartCode(booking, request.startCode());
+            checkCode(booking, booking.getStartCode(), request.startCode(), "This is not the rider's code.");
+        }
+        if (to == BookingStatus.COMPLETED) {
+            if (booking.getNextStop() < booking.getStops().size()) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "There is still a stop on the way.");
+            }
+            if (booking.getService() == ServiceType.PARCEL) {
+                checkCode(booking, parcels.deliveryCode(id), request.startCode(), "This is not the recipient's code.");
+            }
         }
         changes.apply(id, from, to, Actor.DRIVER);
         booking = bookings.findById(id).orElseThrow();
         Instant now = Instant.now();
         switch (to) {
             case CAB_ARRIVED -> booking.setArrivedAt(now);
-            case IN_RIDE -> booking.setStartTime(now);
+            case IN_RIDE -> {
+                booking.setStartTime(now);
+                booking.setStartCodeFailures(0);
+            }
             default -> {
                 booking.setEndTime(now);
+                if (booking.getService() == ServiceType.RENTAL) {
+                    long meters = metersDriven(booking);
+                    long extra = fares.addExtra(booking, meters, Duration.between(booking.getStartTime(), now).toSeconds());
+                    booking.setFarePaise(booking.getFarePaise() + extra);
+                    booking.setTotalDistance(Math.max(meters, booking.getTotalDistance()));
+                }
                 if (booking.getFarePaise() != null) {
                     changes.requestPayment(booking, booking.getFarePaise(), booking.getPaymentMethod(), PaymentReason.RIDE);
                 }
@@ -177,20 +243,30 @@ public class BookingService {
         return view(caller, booking);
     }
 
+    /** If nobody knows, the rider does not pay for more. */
+    private long metersDriven(Booking booking) {
+        try {
+            RideMeters driven = locationClient.meters(booking.getId());
+            return driven == null ? 0 : driven.meters();
+        } catch (RuntimeException ex) {
+            return 0;
+        }
+    }
+
     /** Four digits are only safe if they cannot be tried out. */
-    private static void checkStartCode(Booking booking, String code) {
+    private static void checkCode(Booking booking, String expected, String code, String wrong) {
         Instant now = Instant.now();
         if (booking.getStartCodeLockedUntil() != null && now.isBefore(booking.getStartCodeLockedUntil())) {
             throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "Too many wrong codes. Please wait a minute.");
         }
-        if (booking.getStartCode() == null || booking.getStartCode().equals(code)) {
+        if (expected == null || expected.equals(code)) {
             return;
         }
         booking.setStartCodeFailures(booking.getStartCodeFailures() + 1);
         if (booking.getStartCodeFailures() % CODE_TRIES == 0) {
             booking.setStartCodeLockedUntil(now.plus(CODE_LOCK));
         }
-        throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT, "This is not the rider's code.");
+        throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT, wrong);
     }
 
     /** What cancelling would cost the rider right now, to show before they confirm. */
@@ -216,37 +292,40 @@ public class BookingService {
         booking.setCancelReason(reason);
         booking.setCancellationFeePaise(fee);
         if (fee > 0) {
-            changes.requestPayment(booking, fee, PaymentMethod.ONLINE, PaymentReason.CANCELLATION_FEE); // the driver is not there to take cash
+            // The driver is not there to take cash
+            changes.requestPayment(booking, fee, booking.getBusinessId() == null ? PaymentMethod.ONLINE : PaymentMethod.BUSINESS, PaymentReason.CANCELLATION_FEE);
         }
         return view(caller, booking);
     }
 
-    private Booking lock(Caller caller, Long id) {
+    Booking lock(Caller caller, Long id) {
         return bookings.lock(id).filter(b -> isRider(caller, b) || isDriver(caller, b)).orElseThrow(() -> notFound(id));
     }
 
     /** Someone else's ride looks the same as one that does not exist. */
-    private Booking find(Caller caller, Long id) {
+    Booking find(Caller caller, Long id) {
         return bookings.findById(id).filter(b -> caller.has("ROLE_SERVICE") || caller.has("ride:view") || isRider(caller, b) || isDriver(caller, b))
                 .orElseThrow(() -> notFound(id));
     }
 
-    private static boolean isRider(Caller caller, Booking booking) {
+    static boolean isRider(Caller caller, Booking booking) {
         return caller.has("ROLE_RIDER") && caller.is(booking.getRiderId());
     }
 
-    private static boolean isDriver(Caller caller, Booking booking) {
+    static boolean isDriver(Caller caller, Booking booking) {
         return caller.has("ROLE_DRIVER") && caller.is(booking.getDriverId());
     }
 
-    private static ResponseStatusException notFound(Long id) {
+    static ResponseStatusException notFound(Long id) {
         return new ResponseStatusException(HttpStatus.NOT_FOUND, "Booking " + id + " not found");
     }
 
-    static BookingView view(Caller caller, Booking b) {
+    BookingView view(Caller caller, Booking b) {
         boolean codeNeeded = b.getStatus() == BookingStatus.DRIVER_ASSIGNED || b.getStatus() == BookingStatus.CAB_ARRIVED;
         return new BookingView(b.getId(), b.getStatus(), b.getRiderId(), b.getDriverId(), b.pickup(), b.destination(), b.getCarType(), b.getRevision(),
                 b.getFarePaise(), b.getPaymentMethod(), b.getPaymentStatus(), b.getCancellationFeePaise(),
-                codeNeeded && isRider(caller, b) ? b.getStartCode() : null, b.getCreatedAt(), b.getStartAddress(), b.getEndAddress());
+                codeNeeded && isRider(caller, b) ? b.getStartCode() : null, b.getCreatedAt(), b.getStartAddress(), b.getEndAddress(),
+                b.getService(), b.getStops(), b.getScheduledFor(), b.getSeats(), b.getPoolId(), b.getRentalHours(), b.getDiscountPaise(), b.getSurgePercent(), b.getBusinessId(),
+                b.getService() == ServiceType.PARCEL ? parcels.of(b.getId(), isRider(caller, b)) : null, b.getCurrency());
     }
 }

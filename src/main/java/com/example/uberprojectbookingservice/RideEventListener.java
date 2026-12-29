@@ -37,6 +37,15 @@ class RideEventListener {
 
     @Scheduled(fixedDelay = 1000)
     void tryOverdueRidesAgain() {
-        bookings.findOverdue(Instant.now()).forEach(matching::tryAgain);
+        for (Booking overdue : bookings.findOverdue(Instant.now())) {
+            if (!matching.joinPool(overdue)) {
+                matching.tryAgain(overdue);
+            }
+        }
+    }
+
+    @Scheduled(fixedDelay = 1000)
+    void beginScheduledRides() {
+        bookings.findScheduledUntil(Instant.now()).forEach(booking -> matching.begin(booking.getId()));
     }
 }
