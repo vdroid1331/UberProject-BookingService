@@ -9,6 +9,9 @@ import java.util.List;
 @Component
 class RideOffers {
 
+    /** Offers from before staff took the ride away from a driver no longer count. */
+    private static final String THIS_SEARCH = " and attempt >= (select first_attempt from booking where id = booking_id)";
+
     private final JdbcClient db;
 
     RideOffers(JdbcClient db) {
@@ -19,12 +22,12 @@ class RideOffers {
         for (Long driverId : driverIds) {
             db.sql("""
                     insert into ride_offer (booking_id, driver_id, attempt, created_at) values (?, ?, ?, utc_timestamp(6))
-                    on duplicate key update attempt = values(attempt)""").params(bookingId, driverId, attempt).update();
+                    on duplicate key update attempt = values(attempt), created_at = values(created_at)""").params(bookingId, driverId, attempt).update();
         }
     }
 
     boolean isOpen(Long bookingId, Long driverId) {
-        return db.sql("select count(*) from ride_offer where booking_id = ? and driver_id = ? and declined = 0")
+        return db.sql("select count(*) from ride_offer where booking_id = ? and driver_id = ? and declined = 0" + THIS_SEARCH)
                 .params(bookingId, driverId).query(Long.class).single() > 0;
     }
 
@@ -39,15 +42,14 @@ class RideOffers {
 
     /** Drivers who said no are not asked again. */
     List<Long> declinedBy(Long bookingId) {
-        return drivers(bookingId, true);
+        return drivers("booking_id = ? and declined = 1", bookingId);
     }
 
     List<Long> openFor(Long bookingId) {
-        return drivers(bookingId, false);
+        return drivers("booking_id = ? and declined = 0" + THIS_SEARCH, bookingId);
     }
 
-    private List<Long> drivers(Long bookingId, boolean declined) {
-        return db.sql("select driver_id from ride_offer where booking_id = ? and declined = ? order by driver_id")
-                .params(bookingId, declined).query(Long.class).list();
+    private List<Long> drivers(String condition, Long bookingId) {
+        return db.sql("select driver_id from ride_offer where " + condition + " order by driver_id").param(bookingId).query(Long.class).list();
     }
 }

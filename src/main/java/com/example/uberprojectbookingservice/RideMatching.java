@@ -12,6 +12,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -123,7 +124,7 @@ class RideMatching {
     public void tryAgain(Booking overdue) {
         Long id = overdue.getId();
         Instant now = Instant.now();
-        if (overdue.getAttempt() >= settings.attempts()) {
+        if (overdue.getAttempt() - overdue.getFirstAttempt() + 1 >= settings.attempts()) {
             if (changes.apply(id, BookingStatus.REQUESTED, BookingStatus.NO_DRIVER_FOUND, Actor.SYSTEM)) {
                 log.info("Booking {}: no driver found", id);
             }
@@ -132,8 +133,24 @@ class RideMatching {
         }
     }
 
+    /** Takes the ride away from its driver and looks for another one. Needs a lock on the ride. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean restart(Booking booking, String note) {
+        Long id = booking.getId();
+        Long driverId = booking.getDriverId();
+        Instant now = Instant.now();
+        if (driverId == null || bookings.releaseDriver(id, booking.getStatus(), now.plus(settings.offerTime()), now) == 0) {
+            return false;
+        }
+        activeRides.releaseDriver(driverId);
+        offers.decline(id, driverId); // not asked again
+        changes.publish(id, Actor.STAFF, driverId, note);
+        requestDrivers(bookings.findById(id).orElseThrow());
+        return true;
+    }
+
     private void requestDrivers(Booking booking) {
-        outbox.add(RideRequested.of(booking.getId(), booking.getAttempt(), booking.pickup(), settings.radiusKm().get(booking.getAttempt() - 1),
+        outbox.add(RideRequested.of(booking.getId(), booking.getAttempt(), booking.pickup(), settings.radiusKm().get(booking.getAttempt() - booking.getFirstAttempt()),
                 booking.getCarType(), offers.declinedBy(booking.getId())));
     }
 }

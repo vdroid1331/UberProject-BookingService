@@ -31,6 +31,8 @@ public class Booking {
     @JdbcTypeCode(SqlTypes.VARCHAR)
     private CarType carType;
     private int attempt = 1;
+    /** The search for a driver started with this one. Later than 1 after staff took the ride away from a driver. */
+    private int firstAttempt = 1;
     /** When to look for drivers again. */
     private Instant matchDeadline;
     /** Grows with every status change. */

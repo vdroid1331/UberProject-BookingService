@@ -4,5 +4,6 @@ package com.example.uberprojectbookingservice;
 enum Actor {
     RIDER,
     DRIVER,
+    STAFF,
     SYSTEM
 }

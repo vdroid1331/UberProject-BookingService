@@ -8,7 +8,10 @@ public enum CancelReason {
     RIDER_NO_SHOW(Actor.DRIVER),
     CAR_PROBLEM(Actor.DRIVER),
     UNSAFE(Actor.DRIVER),
-    DRIVER_OTHER(Actor.DRIVER);
+    DRIVER_OTHER(Actor.DRIVER),
+    SAFETY(Actor.STAFF),
+    TECHNICAL_PROBLEM(Actor.STAFF),
+    STAFF_OTHER(Actor.STAFF);
 
     private final Actor usedBy;
 

@@ -1,8 +1,10 @@
 package com.example.uberprojectbookingservice;
 
+import com.example.contracts.Flag;
 import com.example.contracts.GeoPoint;
 import com.example.contracts.Route;
 import com.example.contracts.RouteRequest;
+import com.example.websupport.Flags;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -40,15 +42,18 @@ class FareService {
     private final LocationClient locationClient;
     private final FareQuoteRepository quotes;
     private final JdbcClient db;
+    private final Flags flags;
 
-    FareService(LocationClient locationClient, FareQuoteRepository quotes, JdbcClient db) {
+    FareService(LocationClient locationClient, FareQuoteRepository quotes, JdbcClient db, Flags flags) {
         this.locationClient = locationClient;
         this.quotes = quotes;
         this.db = db;
+        this.flags = flags;
     }
 
     /** One quote per car type, cheapest first. */
     List<QuoteView> quote(Long riderId, QuoteRequest request) {
+        checkOpen();
         Route route = locationClient.route(new RouteRequest(request.startLocation(), request.endLocation()));
         if (route.meters() < MIN_METERS || route.meters() > MAX_METERS) {
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT, "Rides are between 100 metres and 200 km long.");
@@ -69,6 +74,12 @@ class FareService {
         }).toList();
         return quotes.saveAll(all).stream().sorted(Comparator.comparing(FareQuote::getTotalPaise))
                 .map(q -> new QuoteView(q.getId(), q.getCarType(), FareDetails.of(q), q.getExpiresAt())).toList();
+    }
+
+    void checkOpen() {
+        if (!flags.isOn(Flag.BOOKINGS)) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "New rides are paused at the moment. Please try again later.");
+        }
     }
 
     /** Someone else's quote looks the same as one that does not exist. */

@@ -5,6 +5,7 @@ import com.example.contracts.CarDetails;
 import com.example.contracts.CarType;
 import com.example.contracts.DriverApprovalStatus;
 import com.example.contracts.DriverProfile;
+import com.example.contracts.Flag;
 import com.example.contracts.GeoPoint;
 import com.example.contracts.PaymentMethod;
 import com.example.contracts.PaymentReason;
@@ -20,6 +21,7 @@ import com.example.contracts.RiderProfile;
 import com.example.contracts.Route;
 import com.example.contracts.Topics;
 import com.example.kafkasupport.EventSender;
+import com.example.websupport.Flags;
 import com.example.websupport.ServiceUnavailableException;
 import com.jayway.jsonpath.JsonPath;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -39,6 +41,7 @@ import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.security.core.authority.AuthorityUtils;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
@@ -58,6 +61,7 @@ import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
@@ -127,6 +131,8 @@ class BookingApiTest {
     private EntityClient entityClient;
     @MockitoBean
     private LocationClient locationClient;
+    @MockitoSpyBean
+    private Flags flags;
 
     private static RequestPostProcessor as(String subject, String... authorities) {
         return jwt().jwt(token -> token.subject(subject)).authorities(AuthorityUtils.createAuthorityList(authorities));
@@ -146,6 +152,7 @@ class BookingApiTest {
     @BeforeEach
     void thirteenKilometresInHalfAnHour() {
         when(locationClient.route(any())).thenReturn(new Route(13_000, 1_800, false));
+        when(entityClient.rider(any())).thenAnswer(call -> new RiderProfile(call.getArgument(0), "Asha Rao", "+919800000000", null, null, false));
     }
 
     private static RequestPostProcessor rider(long id) {
@@ -512,9 +519,9 @@ class BookingApiTest {
     void bothSidesSeeWhoIsComing() throws Exception {
         Long driver = newDrivers(1).getFirst();
         Long id = assignedTo(driver);
-        when(entityClient.rider(rider)).thenReturn(new RiderProfile(rider, "Asha Rao", "+919800000000", 4.8, null));
+        when(entityClient.rider(rider)).thenReturn(new RiderProfile(rider, "Asha Rao", "+919800000000", 4.8, null, false));
         when(entityClient.driver(driver)).thenReturn(new DriverProfile(driver, "Ravi Kumar", "+919800000001", "L1", DriverApprovalStatus.APPROVED, null,
-                new CarDetails("DL1", "Tata", "Nexon", CarType.SUV, "Blue"), null));
+                new CarDetails("DL1", "Tata", "Nexon", CarType.SUV, "Blue"), null, false));
         MvcTestResult people = mvc.get().uri("/api/v1/booking/{id}/people", id).with(rider(rider)).exchange();
         assertThat(people).hasStatusOk().bodyJson().isLenientlyEqualTo("""
                 {"rider":{"firstName":"Asha","rating":4.8},"driver":{"firstName":"Ravi","rating":null},"car":{"plateNumber":"DL1"}}""");
@@ -538,5 +545,119 @@ class BookingApiTest {
                 {"startLocation":{"latitude":28.6,"longitude":77.2},"endLocation":{"latitude":28.7,"longitude":77.3}}""")).hasStatus(403);
         assertThat(mvc.get().uri("/api/v1/booking").with(as("900", "payment:view"))).hasStatus(403);
         assertThat(mvc.get().uri("/api/v1/booking").with(as("900", "ride:view"))).hasStatusOk();
+    }
+
+    private static final RequestPostProcessor OPS = as("900", "ride:view", "ride:manage");
+    private static final RequestPostProcessor FINANCE = as("901", "pricing:manage");
+
+    private List<String> audited(String target) {
+        return db.sql("select payload from outbox where topic = 'admin.action' and event_key = ? order by id").param(target).query(String.class).list();
+    }
+
+    @Test
+    void staffGiveARideToAnotherDriver() throws Exception {
+        List<Long> drivers = newDrivers(3);
+        Long id = offeredTo(drivers);
+        Long first = drivers.getFirst();
+        kafka.send(RideAnswered.of(true, id, first));
+        awaitStatus(id, BookingStatus.DRIVER_ASSIGNED);
+        String path = "/" + id + "/reassign";
+        assertThat(post(as("902", "ride:view"), path, "{\"note\":\"x\"}")).hasStatus(403);
+        assertThat(post(OPS, path, "{}")).hasStatus(400);
+        assertThat(post(OPS, path, "{\"note\":\"Flat tyre\"}")).hasStatusOk().bodyJson().isLenientlyEqualTo("{\"bookingStatus\":\"REQUESTED\",\"driverId\":null}");
+        assertThat(post(OPS, path, "{\"note\":\"Flat tyre\"}")).hasStatus(409);
+
+        RideStatusChanged told = sent.await(RideStatusChanged.class, e -> e.bookingId().equals(id) && first.equals(e.previousDriverId()));
+        assertThat(told.status()).isEqualTo(BookingStatus.REQUESTED);
+        RideRequested search = sent.await(RideRequested.class, e -> e.bookingId().equals(id) && e.attempt() == 2);
+        assertThat(search.radiusKm()).isEqualTo(5); // starts close to the rider again
+        assertThat(search.excludedDriverIds()).containsExactly(first);
+        kafka.send(RideAnswered.of(true, id, drivers.get(1))); // from the first search, long closed
+        Long second = drivers.get(2);
+        kafka.send(RideCandidates.of(id, 2, List.of(second)));
+        sent.await(RideOffersChanged.class, e -> e.bookingId().equals(id) && e.open() && e.driverIds().equals(List.of(second)));
+        kafka.send(RideAnswered.of(true, id, second));
+        sent.await(RideStatusChanged.class, e -> e.bookingId().equals(id) && second.equals(e.driverId()));
+        assertThat(db.sql("select driver_id from active_driver where booking_id = ?").param(id).query(Long.class).list()).containsExactly(second);
+
+        assertThat(mvc.get().uri("/api/v1/booking/{id}/timeline", id).with(OPS)).hasStatusOk().bodyJson().isLenientlyEqualTo("""
+                {"history":[{"status":"REQUESTED","changedBy":"RIDER"},{"status":"DRIVER_ASSIGNED","driverId":%d},
+                 {"status":"REQUESTED","changedBy":"STAFF","note":"Flat tyre"},{"status":"DRIVER_ASSIGNED","driverId":%d}]}""".formatted(first, second));
+        assertThat(mvc.get().uri("/api/v1/booking/{id}/timeline", id).with(rider(rider))).hasStatus(403);
+        assertThat(audited("ride:" + id)).singleElement().asString().contains("ride.reassign", "\"before\":" + first, "Flat tyre");
+    }
+
+    @Test
+    void aReassignedRideStillGivesUpInTheEnd() throws Exception {
+        Long id = assignedTo(newDrivers(1).getFirst());
+        post(OPS, "/" + id + "/reassign", "{\"note\":\"x\"}");
+        awaitStatus(id, BookingStatus.NO_DRIVER_FOUND);
+        assertThat(sent.all(RideRequested.class, e -> e.bookingId().equals(id)).map(RideRequested::radiusKm)).containsExactly(5.0, 5.0, 10.0, 15.0);
+    }
+
+    @Test
+    void staffCancelARideThatHasStarted() throws Exception {
+        Long driver = newDrivers(1).getFirst();
+        Long id = assignedTo(driver);
+        change(id, as(driver.toString(), "ROLE_DRIVER"), BookingStatus.CAB_ARRIVED);
+        start(id, driver, startCode(id));
+        String path = "/" + id + "/force-cancel";
+        assertThat(cancel(id, rider(rider), CancelReason.CHANGED_PLANS)).hasStatus(409);
+        assertThat(post(OPS, path, "{\"reason\":\"CHANGED_PLANS\",\"note\":\"x\"}")).hasStatus(422);
+        assertThat(post(OPS, path, "{\"reason\":\"SAFETY\",\"note\":\"Accident\"}")).hasStatusOk().bodyJson().isLenientlyEqualTo("{\"bookingStatus\":\"CANCELLED\",\"cancellationFeePaise\":0,\"paymentStatus\":null}");
+        assertThat(post(OPS, path, "{\"reason\":\"SAFETY\",\"note\":\"Accident\"}")).hasStatus(409);
+        assertThat(cancel(id, rider(rider), CancelReason.SAFETY)).hasStatus(422); // not for riders
+        assertThat(audited("ride:" + id)).singleElement().asString().contains("\"before\":\"IN_RIDE\"", "Accident");
+        assertThat(book(rider, PaymentMethod.ONLINE)).hasStatus(201); // both are free again
+        assertThat(db.sql("select count(*) from active_driver where driver_id = ?").param(driver).query(Long.class).single()).isZero();
+    }
+
+    @Test
+    void staffFindRides() throws Exception {
+        Long id = bookingId();
+        String path = "/api/v1/booking/search?riderId=" + rider;
+        assertThat(mvc.get().uri(path + "&city=Delhi&from=2020-01-01T00:00:00Z").with(OPS)).hasStatusOk().bodyJson()
+                .isLenientlyEqualTo("{\"items\":[{\"bookingId\":" + id + ",\"city\":\"Delhi\",\"farePaise\":36600}],\"more\":false}");
+        assertThat(mvc.get().uri("/api/v1/booking/search").param("q", "#" + id).with(OPS)).bodyJson().extractingPath("$.items.length()").isEqualTo(1);
+        assertThat(mvc.get().uri("/api/v1/booking/open").with(OPS)).hasStatusOk().bodyJson().extractingPath("$[?(@.bookingId==" + id + ")].status").asArray().containsExactly("REQUESTED");
+        for (String none : List.of("&city=Mumbai", "&status=COMPLETED", "&to=2020-01-01T00:00:00Z")) {
+            assertThat(mvc.get().uri(path + none).with(OPS)).as(none).bodyJson().extractingPath("$.items.length()").isEqualTo(0);
+        }
+        assertThat(mvc.get().uri(path + "&status=NOPE").with(OPS)).hasStatus(400);
+        assertThat(mvc.get().uri(path).with(rider(rider))).hasStatus(403);
+        assertThat(mvc.get().uri("/api/v1/booking/export").with(OPS)).hasStatus(403);
+        assertThat(mvc.get().uri("/api/v1/booking/export?riderId=" + rider).with(as("900", "ride:view", "SECOND_FACTOR"))).hasStatusOk().bodyText().contains("Delhi");
+    }
+
+    @Test
+    void newPricesCountForNewQuotesOnly() throws Exception {
+        Integer old = quote(rider, CarType.XL);
+        String path = "/api/v1/booking/pricing/Delhi/XL";
+        String prices = "\"prices\":{\"basePaise\":10000,\"perKmPaise\":3000,\"perMinutePaise\":300,\"minimumPaise\":20000}";
+        assertThat(post(FINANCE, "/pricing/Delhi/XL/preview", "{" + prices + ",\"meters\":10000,\"seconds\":600}")).hasStatusOk().bodyJson()
+                .isLenientlyEqualTo("{\"now\":{\"totalPaise\":33000},\"then\":{\"totalPaise\":43000}}");
+        String body = "{\"version\":1," + prices + ",\"note\":\"Diesel is up\"}";
+        assertThat(mvc.put().uri(path).with(OPS).contentType(MediaType.APPLICATION_JSON).content(body)).hasStatus(403);
+        assertThat(mvc.put().uri(path).with(FINANCE).contentType(MediaType.APPLICATION_JSON).content(body.replace("20000", "-1"))).hasStatus(400);
+        assertThat(mvc.put().uri(path).with(FINANCE).contentType(MediaType.APPLICATION_JSON).content(body)).hasStatusOk().bodyJson().extractingPath("$.version").isEqualTo(2);
+        assertThat(mvc.put().uri(path).with(FINANCE).contentType(MediaType.APPLICATION_JSON).content(body)).hasStatus(409);
+        assertThat(mvc.get().uri(path + "/history").with(FINANCE)).bodyJson().isLenientlyEqualTo("[{\"version\":2,\"changedBy\":901,\"note\":\"Diesel is up\"},{\"version\":1,\"changedBy\":null}]");
+        assertThat(audited("pricing:Delhi/XL")).hasSize(1);
+        // 100 + 13 x 30 + 30 x 3 = 580 rupees
+        assertThat(db.sql("select total_paise from fare_quote where id = ?").param(quote(rider, CarType.XL)).query(Long.class).single()).isEqualTo(58_000);
+        assertThat(post(rider(rider), "", "{\"quoteId\":" + old + ",\"paymentMethod\":\"CASH\"}")).hasStatus(201).bodyJson().extractingPath("$.farePaise").isEqualTo(44_000);
+    }
+
+    @Test
+    void switchesAndSuspensionsStopNewRides() throws Exception {
+        Integer quote = quote(rider, CarType.SUV);
+        String cash = "{\"quoteId\":" + quote + ",\"paymentMethod\":\"CASH\"}";
+        doReturn(false).when(flags).isOn(Flag.BOOKINGS);
+        assertThat(post(rider(rider), "", cash)).hasStatus(503);
+        doReturn(true).when(flags).isOn(Flag.BOOKINGS);
+        doReturn(false).when(flags).isOn(Flag.CASH);
+        assertThat(post(rider(rider), "", cash)).hasStatus(422);
+        when(entityClient.rider(rider)).thenReturn(new RiderProfile(rider, "Asha Rao", "+919800000000", null, null, true));
+        assertThat(post(rider(rider), "", cash.replace("CASH", "ONLINE"))).hasStatus(403);
     }
 }

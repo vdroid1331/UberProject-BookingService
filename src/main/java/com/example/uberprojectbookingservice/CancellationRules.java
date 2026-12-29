@@ -25,7 +25,7 @@ record CancellationRules(Duration freeTime, long feePaise, long arrivedFeePaise,
                 default -> 0;
             };
             case DRIVER -> reason == CancelReason.RIDER_NO_SHOW ? arrivedFeePaise : 0;
-            case SYSTEM -> 0;
+            case STAFF, SYSTEM -> 0;
         };
         return booking.getFarePaise() == null ? 0 : Math.min(fee, booking.getFarePaise());
     }

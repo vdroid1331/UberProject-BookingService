@@ -48,6 +48,15 @@ public interface BookingRepository extends JpaRepository<Booking, Long> {
             where b.id = :id and b.status = com.example.contracts.BookingStatus.REQUESTED and b.matchDeadline <= :now and b.attempt = :attempt""")
     int startNextAttempt(Long id, int attempt, Instant next, Instant now);
 
+    /** Takes the ride away from its driver and starts a new search. MySQL sets the columns in this order, so firstAttempt comes first. */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            update Booking b
+            set b.status = com.example.contracts.BookingStatus.REQUESTED, b.driverId = null, b.assignedAt = null, b.arrivedAt = null,
+                b.firstAttempt = b.attempt + 1, b.attempt = b.attempt + 1, b.matchDeadline = :next, b.revision = b.revision + 1, b.updatedAt = :now
+            where b.id = :id and b.status = :from""")
+    int releaseDriver(Long id, BookingStatus from, Instant next, Instant now);
+
     /** Looks for drivers again right away. */
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("""

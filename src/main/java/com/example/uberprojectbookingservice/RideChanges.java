@@ -39,7 +39,14 @@ class RideChanges {
     /** Returns false if {@code to} cannot follow {@code from}, or the ride was no longer in {@code from}. */
     @Transactional(propagation = Propagation.MANDATORY)
     public boolean apply(Long id, BookingStatus from, BookingStatus to, Actor actor) {
-        if (!from.canBecome(to) || bookings.changeStatus(id, from, to, Instant.now()) == 0) {
+        return apply(id, from, to, actor, null);
+    }
+
+    /** Staff can also cancel a ride that has started. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean apply(Long id, BookingStatus from, BookingStatus to, Actor actor, String note) {
+        boolean allowed = from.canBecome(to) || actor == Actor.STAFF && to == BookingStatus.CANCELLED && from.isOpen();
+        if (!allowed || bookings.changeStatus(id, from, to, Instant.now()) == 0) {
             return false;
         }
         if (from == BookingStatus.REQUESTED) {
@@ -48,16 +55,20 @@ class RideChanges {
         if (!to.isOpen()) {
             activeRides.release(id);
         }
-        publish(id, actor);
+        publish(id, actor, null, note);
         return true;
     }
 
     void publish(Long id, Actor actor) {
+        publish(id, actor, null, null);
+    }
+
+    void publish(Long id, Actor actor, Long previousDriverId, String note) {
         Booking booking = bookings.findById(id).orElseThrow();
-        db.sql("insert into booking_status_history (booking_id, status, changed_by, created_at) values (?, ?, ?, utc_timestamp(6))")
-                .params(id, booking.getStatus().name(), actor.name()).update();
+        db.sql("insert into booking_status_history (booking_id, status, changed_by, driver_id, note, created_at) values (?, ?, ?, ?, ?, utc_timestamp(6))")
+                .params(id, booking.getStatus().name(), actor.name(), booking.getDriverId(), note).update();
         outbox.add(RideStatusChanged.of(id, booking.getRiderId(), booking.getDriverId(), booking.getStatus(), booking.getRevision(),
-                booking.pickup(), booking.destination()));
+                booking.pickup(), booking.destination(), previousDriverId));
     }
 
     /** From now on the rider owes this, and cannot book again until it is paid. */

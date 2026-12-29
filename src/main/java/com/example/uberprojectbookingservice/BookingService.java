@@ -3,11 +3,13 @@ package com.example.uberprojectbookingservice;
 import com.example.contracts.BookingStatus;
 import com.example.contracts.BookingView;
 import com.example.contracts.DriverProfile;
+import com.example.contracts.Flag;
 import com.example.contracts.PageOf;
 import com.example.contracts.PaymentMethod;
 import com.example.contracts.PaymentReason;
 import com.example.contracts.RiderProfile;
 import com.example.websupport.Caller;
+import com.example.websupport.Flags;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -42,21 +44,29 @@ public class BookingService {
     private final RideMatching matching;
     private final RideChanges changes;
     private final CancellationRules cancellation;
+    private final Flags flags;
 
     public BookingService(BookingRepository bookings, EntityClient entityClient, FareService fares, RideMatching matching, RideChanges changes,
-                          CancellationRules cancellation) {
+                          CancellationRules cancellation, Flags flags) {
         this.bookings = bookings;
         this.entityClient = entityClient;
         this.fares = fares;
         this.matching = matching;
         this.changes = changes;
         this.cancellation = cancellation;
+        this.flags = flags;
     }
 
     public BookingView create(Caller rider, CreateBookingRequest request) {
+        fares.checkOpen();
+        if (request.paymentMethod() == PaymentMethod.CASH && !flags.isOn(Flag.CASH)) {
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT, "Paying in cash is not possible at the moment. Please pay online.");
+        }
         FareQuote quote = fares.accept(rider.id(), request.quoteId());
         try {
-            entityClient.rider(rider.id());
+            if (entityClient.rider(rider.id()).suspended()) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Your account is suspended. Please contact support.");
+            }
         } catch (HttpClientErrorException.NotFound ex) {
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT, "Rider " + rider.id() + " not found");
         }
@@ -214,7 +224,7 @@ public class BookingService {
         return new ResponseStatusException(HttpStatus.NOT_FOUND, "Booking " + id + " not found");
     }
 
-    private static BookingView view(Caller caller, Booking b) {
+    static BookingView view(Caller caller, Booking b) {
         boolean codeNeeded = b.getStatus() == BookingStatus.DRIVER_ASSIGNED || b.getStatus() == BookingStatus.CAB_ARRIVED;
         return new BookingView(b.getId(), b.getStatus(), b.getRiderId(), b.getDriverId(), b.pickup(), b.destination(), b.getCarType(), b.getRevision(),
                 b.getFarePaise(), b.getPaymentMethod(), b.getPaymentStatus(), b.getCancellationFeePaise(),

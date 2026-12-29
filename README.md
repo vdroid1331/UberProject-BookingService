@@ -21,6 +21,22 @@ Every call needs a token, which this service checks itself. Riders and drivers a
 | `POST /api/v1/booking/{id}/cancel` | The ride's rider or driver, with a `reason`, until the ride starts |
 | `GET /api/v1/booking/{id}/cancellation-fee` | The ride's rider: what cancelling costs right now |
 
+For staff, also under `/api/v1/booking`:
+
+| Path | Permission |
+|---|---|
+| `GET /search`, `/export` | `ride:view`: search, or download as CSV |
+| `GET /open`, `/cities` | `ride:view`: all rides that are not over, for the live map |
+| `GET /{id}/timeline` | `ride:view`: every change, and every driver who was asked |
+| `POST /{id}/reassign` | `ride:manage`: take the ride from its driver and search again, until the ride starts |
+| `POST /{id}/force-cancel` | `ride:manage`: also during the ride. Nobody pays |
+| `GET /pricing`, `/pricing/{city}/{carType}/history` | `pricing:manage` |
+| `POST /pricing/{city}/{carType}/preview`, `PUT /pricing/{city}/{carType}` | `pricing:manage`: compare, then publish |
+
+`GET` lists for staff take `page`, `size` (up to 100), `sort` (`-createdAt` for the newest first) and filters.
+
+Every action goes into the audit log.
+
 API docs: `/swagger-ui.html` while it runs.
 
 ## Ride rules
@@ -46,7 +62,7 @@ stateDiagram-v2
 
 ## Fares
 
-Base price, distance and time, by city and car type (tables `city` and `fare_rule`), with a minimum, rounded up to whole rupees. The route comes from the location service. All amounts are whole paise. The quote is saved and the ride uses it, so the price a rider agreed to does not change and never comes from the browser.
+Base price, distance and time, by city and car type (tables `city` and `fare_rule`), with a minimum, rounded up to whole rupees. The route comes from the location service. All amounts are whole paise. Each published price is a new version, and old ones are kept. The quote is saved and the ride uses it, so the price a rider agreed to does not change and never comes from the browser.
 
 ## Finding a driver
 
