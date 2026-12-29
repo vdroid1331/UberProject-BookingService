@@ -37,6 +37,8 @@ For staff, also under `/api/v1/booking`:
 
 Every action goes into the audit log.
 
+`GET /internal/support/{app}/{userId}/rides` and `.../rides/{id}` are for the support service: the person's own rides, without names, addresses or IDs of others. They are not reachable through the gateway.
+
 API docs: `/swagger-ui.html` while it runs.
 
 ## Ride rules

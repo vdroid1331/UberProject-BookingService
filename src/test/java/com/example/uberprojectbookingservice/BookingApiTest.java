@@ -660,4 +660,19 @@ class BookingApiTest {
         when(entityClient.rider(rider)).thenReturn(new RiderProfile(rider, "Asha Rao", "+919800000000", null, null, true));
         assertThat(post(rider(rider), "", cash.replace("CASH", "ONLINE"))).hasStatus(403);
     }
+
+    @Test
+    void supportOnlyGetsWhatItNeedsAboutTheRidesOfOnePerson() throws Exception {
+        Long id = bookingId();
+        RequestPostProcessor service = as("service:support", "ROLE_SERVICE");
+        String path = "/internal/support/RIDER/" + rider + "/rides";
+        MvcTestResult list = mvc.get().uri(path).with(service).exchange();
+        assertThat(list).hasStatusOk().bodyJson().isLenientlyEqualTo("[{\"bookingId\":" + id + ",\"status\":\"REQUESTED\",\"city\":\"Delhi\",\"farePaise\":36600,\"fare\":{\"basePaise\":6600}}]");
+        assertThat(list).bodyText().doesNotContain("ddress", "riderId", "driverId", "latitude", "startCode");
+        assertThat(mvc.get().uri(path + "/" + id).with(service)).hasStatusOk();
+        assertThat(mvc.get().uri("/internal/support/RIDER/" + (rider + 100_000) + "/rides/" + id).with(service)).hasStatus(404);
+        assertThat(mvc.get().uri("/internal/support/DRIVER/" + rider + "/rides/" + id).with(service)).hasStatus(404);
+        assertThat(mvc.get().uri(path).with(rider(rider))).hasStatus(403);
+        assertThat(mvc.get().uri(path).with(OPS)).hasStatus(403);
+    }
 }

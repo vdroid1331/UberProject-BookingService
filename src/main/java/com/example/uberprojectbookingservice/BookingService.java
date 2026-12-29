@@ -1,10 +1,12 @@
 package com.example.uberprojectbookingservice;
 
+import com.example.contracts.App;
 import com.example.contracts.BookingStatus;
 import com.example.contracts.BookingView;
 import com.example.contracts.DriverProfile;
 import com.example.contracts.Flag;
 import com.example.contracts.PageOf;
+import com.example.contracts.RideForSupport;
 import com.example.contracts.PaymentMethod;
 import com.example.contracts.PaymentReason;
 import com.example.contracts.RiderProfile;
@@ -128,6 +130,23 @@ public class BookingService {
         return new Receipt(id, b.getStatus(), b.pickup(), b.destination(), b.getStartTime(), b.getEndTime(),
                 completed && b.getQuoteId() != null ? fares.details(b.getQuoteId()) : null, due == null ? 0 : due,
                 b.getPaymentMethod(), b.getPaymentStatus(), b.getRefundedPaise(), b.getCancelReason(), changes.history(id));
+    }
+
+    /** What support may know. Someone else's ride looks the same as one that does not exist. */
+    public List<RideForSupport> ridesForSupport(App app, Long userId, int count) {
+        Pageable newest = PageRequest.of(0, count, Sort.by("id").descending());
+        return (app == App.DRIVER ? bookings.findByDriverId(userId, newest) : bookings.findByRiderId(userId, newest)).stream().map(this::forSupport).toList();
+    }
+
+    public RideForSupport rideForSupport(App app, Long userId, Long id) {
+        return bookings.findById(id).filter(b -> userId.equals(app == App.DRIVER ? b.getDriverId() : b.getRiderId())).map(this::forSupport).orElseThrow(() -> notFound(id));
+    }
+
+    private RideForSupport forSupport(Booking b) {
+        FareDetails fare = b.getQuoteId() == null ? null : fares.details(b.getQuoteId());
+        return new RideForSupport(b.getId(), b.getStatus(), b.getCreatedAt(), b.getStartTime(), b.getEndTime(), b.getCarType(), fare == null ? null : fare.city(),
+                b.getFarePaise(), fare == null ? null : new RideForSupport.Fare(fare.meters(), fare.seconds(), fare.basePaise(), fare.distancePaise(), fare.timePaise(), fare.adjustmentPaise()),
+                b.getCancellationFeePaise(), b.getCancelReason() == null ? null : b.getCancelReason().name(), b.getPaymentMethod(), b.getPaymentStatus(), b.getRefundedPaise());
     }
 
     /** Drivers move a ride forward one step at a time. A wrong start code is counted, so that error must not undo the transaction. */
